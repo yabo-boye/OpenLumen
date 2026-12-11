@@ -101,6 +101,14 @@ android {
     }
 
     signingConfigs {
+        // Fork: one fixed debug key, so every CI build updates the last one
+        // in place instead of needing an uninstall.
+        getByName("debug") {
+            storeFile = file("fork-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             val signingEnv = releaseSigningEnv()
             val ksPath = signingEnv["OPENLUMEN_KEYSTORE"]

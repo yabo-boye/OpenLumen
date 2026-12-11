@@ -38,6 +38,7 @@ internal class PaperController(
     private var writtenNits: Float? = null
     private var ticker: Job? = null
     private var screenOn = true
+    private var silentTicks = 0
 
     val active: Boolean get() = config.enabled
 
@@ -62,6 +63,7 @@ internal class PaperController(
 
     fun onLux(lux: Float) {
         if (!lux.isFinite() || lux < 0f) return
+        silentTicks = 0
         samples.addLast(lux)
         while (samples.size > 5) samples.removeFirst()
         medianLux = samples.sorted()[samples.size / 2]
@@ -102,8 +104,15 @@ internal class PaperController(
     }
 
     private suspend fun step(dt: Float) {
+        // The light sensor only reports changes: in a dark room that holds
+        // at 0 lux it may say nothing at all. After a second of silence, take
+        // the silence as darkness.
+        if (medianLux < 0f) {
+            silentTicks++
+            if (silentTicks < SILENCE_TICKS) return
+            medianLux = 0f
+        }
         val lux = medianLux
-        if (lux < 0f) return
         val target = PaperCurve.paperNits(lux, config.offsetStops, config.floorNits)
         val current = smoothedNits
         val next = if (current == null) {
@@ -163,5 +172,6 @@ internal class PaperController(
         const val RISE_TAU_S = 8f
         /** Smallest change written, in stops (about 4 percent). */
         const val WRITE_THRESHOLD_STOPS = 0.06f
+        private const val SILENCE_TICKS = 4
     }
 }

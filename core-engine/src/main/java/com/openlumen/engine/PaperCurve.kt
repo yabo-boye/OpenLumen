@@ -36,8 +36,10 @@ object PaperCurve {
 
     fun paperNits(lux: Float, offsetStops: Float, floorNits: Float = DEFAULT_FLOOR_NITS): Float {
         val l = if (lux.isFinite() && lux > 0f) lux else 0f
-        val raw = PAPER_REFLECTANCE * l / PI.toFloat() * 2.0.pow(offsetStops.toDouble()).toFloat()
-        return raw.coerceIn(floorNits.coerceAtLeast(0.05f), maxNits)
+        // The floor moves with the offset too: in a dark room the sensor reads
+        // 0 lux (1 lux steps on the S20 FE), so the floor is what you see.
+        val paper = (PAPER_REFLECTANCE * l / PI.toFloat()).coerceAtLeast(floorNits.coerceAtLeast(0.05f))
+        return (paper * 2.0.pow(offsetStops.toDouble()).toFloat()).coerceIn(0.05f, maxNits)
     }
 
     /** Backlight value for [nits], interpolating the device table. */

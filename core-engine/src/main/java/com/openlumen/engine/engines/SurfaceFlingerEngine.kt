@@ -165,6 +165,24 @@ class SurfaceFlingerEngine : ColorEngine {
      */
     private suspend fun probeLocked(): Boolean {
         if (!Su.isAvailable()) return false
+        // Fork (sem flash): on Android 10+ 1015 is the colour matrix (see
+        // CANDIDATE_CODES), so there is nothing to discover, and testing it
+        // with the disable form blanks whatever tint is on screen every time
+        // the service starts. Only check, without touching the display, that
+        // root can see SurfaceFlinger; a real write that fails still
+        // invalidates the code and lands back here.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val res = Su.runCommand("service check SurfaceFlinger")
+            if (res.exitCode == 0 && res.stdout.contains("found", ignoreCase = true) &&
+                !res.stdout.contains("not found", ignoreCase = true)
+            ) {
+                workingCode = CANDIDATE_CODES.first()
+                Log.i(TAG, "probe: using code ${CANDIDATE_CODES.first()} without a test write")
+                return true
+            }
+            Log.w(TAG, "probe: SurfaceFlinger not visible to su (exit=${res.exitCode}, stdout=${res.stdout.take(160)})")
+            return false
+        }
         val candidates = candidatesFor(Build.VERSION.SDK_INT)
         for (code in candidates) {
             // The only way to test a backdoor code is to invoke it, and the

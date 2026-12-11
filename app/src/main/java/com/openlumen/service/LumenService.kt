@@ -143,8 +143,14 @@ class LumenService : LifecycleService() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
-                    lightSubscription.invalidate()
                     filterReassert.cancel()
+                    // Fork (sem flash): SurfaceFlinger keeps the matrix while
+                    // the panel is off, and the panel comes back with it on the
+                    // first frame. Any write here or at screen-on can only make
+                    // things worse: a lux reading of -1 or a stale decision
+                    // sends identity, and the screen lights up untinted.
+                    if (engineController.activeEngineKind() == EngineKind.SURFACE_FLINGER) return
+                    lightSubscription.invalidate()
                     lifecycleScope.launch {
                         latestPrefs.get()?.let { p ->
                             val active = applyIfShouldBeActive(p)
@@ -153,6 +159,14 @@ class LumenService : LifecycleService() {
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    if (engineController.activeEngineKind() == EngineKind.SURFACE_FLINGER) {
+                        // Fork (sem flash): restart the sensor, keep the last
+                        // lux, write nothing. The next real lux sample decides.
+                        latestPrefs.get()?.let { p ->
+                            lightSubscription.restart(p.enabled && p.lightSensorEnabled)
+                        }
+                        return
+                    }
                     latestPrefs.get()?.let { p ->
                         lightSubscription.restart(p.enabled && p.lightSensorEnabled)
                         lifecycleScope.launch {
@@ -1037,6 +1051,29 @@ class LumenService : LifecycleService() {
         //   check detects that we're already on the Main thread and runs inline
         //   rather than scheduling through Dispatchers.Main (which would deadlock
         //   waiting on a parked Looper).
+        // Fork (sem flash): a service that stops while the filter is still
+        // switched on (Android restarting it, the app reopening it) must not
+        // wipe the SurfaceFlinger matrix. The next instance applies the same
+        // target, which SurfaceFlinger takes as no change. Only a real turn-off
+        // (enabled=false) or a failed preference read clears.
+        val keepTransform = engineController.activeEngineKind() == EngineKind.SURFACE_FLINGER &&
+            runCatching {
+                runBlocking {
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(1_000L) { prefs.flow.first().enabled }
+                    }
+                }
+            }.getOrNull() == true
+        if (keepTransform) {
+            DiagnosticsLog.logBlocking(
+                this,
+                DiagnosticsLog.Level.INFO,
+                DiagnosticsLog.Category.SERVICE,
+                "onDestroy: filter still on, keeping the SurfaceFlinger matrix"
+            )
+            super.onDestroy()
+            return
+        }
         runBlocking {
             withContext(NonCancellable) {
                 withTimeoutOrNull(2_000L) {

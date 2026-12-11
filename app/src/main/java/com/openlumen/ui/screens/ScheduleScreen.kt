@@ -825,6 +825,8 @@ fun ScheduleScreen(
             onUseCurrent = { if (lux >= 0) vm.setLightSensor(prefs.lightSensorEnabled, lux) }
         )
 
+        com.openlumen.ui.components.PaperModeCard()
+
         // Smooth-transition duration (C23/C24). Visible regardless of mode
         // because both fixed-time and solar modes use the same ramp path —
         // the duration is per-app, not per-mode.

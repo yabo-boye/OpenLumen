@@ -100,6 +100,8 @@ class LumenService : LifecycleService() {
     /** Logs the first ignored foreground start only, since every start retries it. */
     private var foregroundIgnoredLogged = false
     private lateinit var lightSubscription: LightSensorSubscription
+    private lateinit var paper: com.openlumen.paper.PaperController
+    private lateinit var paperSubscription: LightSensorSubscription
     private lateinit var widgetBridge: WidgetBridge
     private lateinit var refreshRateHold: RefreshRateHold
     private lateinit var systemColorWatcher: SystemColorSettingsWatcher
@@ -149,6 +151,7 @@ class LumenService : LifecycleService() {
                     // first frame. Any write here or at screen-on can only make
                     // things worse: a lux reading of -1 or a stale decision
                     // sends identity, and the screen lights up untinted.
+                    paper.screenOff()
                     if (engineController.activeEngineKind() == EngineKind.SURFACE_FLINGER) return
                     lightSubscription.invalidate()
                     lifecycleScope.launch {
@@ -159,6 +162,8 @@ class LumenService : LifecycleService() {
                     }
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    paperSubscription.restart(paper.active)
+                    paper.screenOn()
                     if (engineController.activeEngineKind() == EngineKind.SURFACE_FLINGER) {
                         // Fork (sem flash): restart the sensor, keep the last
                         // lux, write nothing. The next real lux sample decides.
@@ -250,6 +255,27 @@ class LumenService : LifecycleService() {
                 }
             }
         )
+        paper = com.openlumen.paper.PaperController(
+            context = this,
+            scope = lifecycleScope,
+            onDimChanged = {
+                latestPrefs.get()?.let { p ->
+                    if (p.enabled) applyIfShouldBeActive(p)
+                }
+            }
+        )
+        paperSubscription = LightSensorSubscription(
+            luxFlow = lightSensor::lux,
+            scope = lifecycleScope,
+            onLuxChanged = { lux -> paper.onLux(lux) }
+        )
+        com.openlumen.paper.PaperSettings.init(this)
+        lifecycleScope.launch {
+            com.openlumen.paper.PaperSettings.config.collect { c ->
+                paper.setConfig(c)
+                paperSubscription.update(c.enabled)
+            }
+        }
         widgetBridge = WidgetBridge(this, tag)
         // #19: added from this context so the window lives and dies with the service.
         refreshRateHold = RefreshRateHold(this, ::isUserUnlocked)
@@ -816,8 +842,15 @@ class LumenService : LifecycleService() {
             lux = luxNow
         )
         val phase = filterPhase(p, mode, scheduleActive, lightActive, now)
-        val shouldBeActive = phase != FilterPhase.OFF
-        val matrix = phaseMatrix(p, phase, now)
+        val paperDim = if (paper.active) paper.dim else 0f
+        val shouldBeActive = phase != FilterPhase.OFF || paperDim > 0f
+        val matrix = if (phase == FilterPhase.OFF) {
+            LumenMatrix.IDENTITY.copy(dim = paperDim)
+        } else {
+            phaseMatrix(p, phase, now).let { m ->
+                if (paperDim > 0f) m.copy(dim = com.openlumen.engine.composeDim(m.dim, paperDim)) else m
+            }
+        }
         // Day to evening, evening to bedtime and back are schedule transitions
         // like off to on, so they fade; the gate alone would treat them as a
         // slider move and jump.
@@ -1018,6 +1051,8 @@ class LumenService : LifecycleService() {
         running = false
         engineController.cancelJobs()
         lightSubscription.cancel()
+        paperSubscription.cancel()
+        paper.stop()
         // Cancelling here would also cancel the retry a refused start queued.
         if (!foregroundStartBlocked) scheduleAlarms.cancelAlarm()
         // The app and the widget turn the filter off by writing enabled=false

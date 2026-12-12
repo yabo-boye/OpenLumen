@@ -137,9 +137,15 @@ object Su {
         shellRunnerForTest = null
     }
 
-    suspend fun runCommand(commandLine: String): SuResult =
-        commandRunnerForTest?.invoke(commandLine)
-            ?: runCommandInternal(commandLine, timeoutMs = CMD_TIMEOUT_MS)
+    suspend fun runCommand(commandLine: String): SuResult {
+        commandRunnerForTest?.let { return it.invoke(commandLine) }
+        // Fork: one long-lived root shell instead of a new `su` per command.
+        // Every new `su` costs a process and, on Magisk forks such as Lygisk,
+        // a "granted" toast; paper mode writes brightness many times a second
+        // while it glides. Falls back to a one-off `su` if the shell is gone.
+        RootShell.run(commandLine, CMD_TIMEOUT_MS)?.let { return it }
+        return runCommandInternal(commandLine, timeoutMs = CMD_TIMEOUT_MS)
+    }
 
     /** Pipe stdinText into su and return the exit code. */
     suspend fun runShell(stdinText: String): Int = withContext(Dispatchers.IO) {

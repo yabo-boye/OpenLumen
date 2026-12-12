@@ -258,7 +258,7 @@ class LumenService : LifecycleService() {
         paper = com.openlumen.paper.PaperController(
             context = this,
             scope = lifecycleScope,
-            onDimChanged = {
+            onLookChanged = {
                 latestPrefs.get()?.let { p ->
                     if (p.enabled) applyIfShouldBeActive(p)
                 }
@@ -843,14 +843,26 @@ class LumenService : LifecycleService() {
         )
         val phase = filterPhase(p, mode, scheduleActive, lightActive, now)
         val paperDim = if (paper.active) paper.dim else 0f
-        val shouldBeActive = phase != FilterPhase.OFF || paperDim > 0f
-        val matrix = if (phase == FilterPhase.OFF) {
+        val baseMatrix = if (phase == FilterPhase.OFF) {
             LumenMatrix.IDENTITY.copy(dim = paperDim)
         } else {
             phaseMatrix(p, phase, now).let { m ->
                 if (paperDim > 0f) m.copy(dim = com.openlumen.engine.composeDim(m.dim, paperDim)) else m
             }
         }
+        // Fork: paper mode's own white (tint, cream, room warmth) on top.
+        val paperColor = if (paper.active) {
+            com.openlumen.paper.PaperController.colorFor(
+                paper.tint,
+                paper.yellow,
+                if (paper.followRoomColor) paper.roomK else 0,
+                com.openlumen.engine.Kelvin.fromRgb(baseMatrix.r, baseMatrix.g, baseMatrix.b)
+            ).takeIf { c -> c.any { kotlin.math.abs(it - 1f) > 0.002f } }
+        } else {
+            null
+        }
+        val shouldBeActive = phase != FilterPhase.OFF || paperDim > 0f || paperColor != null
+        val matrix = if (paperColor == null) baseMatrix else baseMatrix.timesRgb(paperColor)
         // Day to evening, evening to bedtime and back are schedule transitions
         // like off to on, so they fade; the gate alone would treat them as a
         // slider move and jump.
@@ -1248,3 +1260,14 @@ class LumenService : LifecycleService() {
  * being cancelled and does not block Main while it waits on a store.
  */
 private val ServiceStopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+/** Fork: multiply each output channel, for paper mode's white. */
+private fun LumenMatrix.timesRgb(c: FloatArray): LumenMatrix {
+    val base = copy(r = r * c[0], g = g * c[1], b = b * c[2])
+    if (!hasColorMatrix) return base
+    return base.copy(
+        matrixRr = matrixRr * c[0], matrixRg = matrixRg * c[0], matrixRb = matrixRb * c[0],
+        matrixGr = matrixGr * c[1], matrixGg = matrixGg * c[1], matrixGb = matrixGb * c[1],
+        matrixBr = matrixBr * c[2], matrixBg = matrixBg * c[2], matrixBb = matrixBb * c[2]
+    )
+}

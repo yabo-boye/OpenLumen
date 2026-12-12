@@ -55,7 +55,7 @@ fun PaperModeCard() {
             if (!config.enabled) return@Column
 
             Text("Ritmo", style = MaterialTheme.typography.labelLarge)
-            PaceRow(config.pace == PaperPace.CONTINUOUS, "Contínuo", "segue a luz, ignora piscadas, muda em ~2 s") {
+            PaceRow(config.pace == PaperPace.CONTINUOUS, "Contínuo", "segue a luz junto com o ambiente, em ~0,3 s, como papel") {
                 save { it.copy(pace = PaperPace.CONTINUOUS) }
             }
             PaceRow(config.pace == PaperPace.CALM, "Calmo", "acerta ao acender; depois só mudança grande que dura 10 s") {

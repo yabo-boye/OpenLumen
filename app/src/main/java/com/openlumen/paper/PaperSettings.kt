@@ -10,7 +10,7 @@ import kotlin.math.pow
 
 /** How often paper mode moves the brightness. */
 enum class PaperPace {
-    /** Follows the room all the time, past small flickers, gliding in ~2 s. */
+    /** Follows the room all the time, changing with it in about 0.3 s. */
     CONTINUOUS,
     /** Sets the brightness at screen on; then only for a big change that holds 10 s. */
     CALM,

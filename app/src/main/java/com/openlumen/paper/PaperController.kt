@@ -28,7 +28,9 @@ import kotlin.math.sign
  * for a real change of light, past small flickers and shadows, and how often
  * it may change depends on [PaperPace]. The brightness on screen then glides
  * to the goal in small steps (a few percent each, about 20 a second, through
- * one root shell), so a change takes about two seconds and shows no jumps.
+ * one root shell). In continuous pace a change ends in about 0.3 s, with
+ * the room, the way paper changes: a change that lags the room is what looks
+ * artificial (thread of 12 Dec).
  *
  * At screen on the panel starts at the last brightness written, which is also
  * the system's saved manual brightness, so it never lights up brighter than
@@ -61,6 +63,7 @@ internal class PaperController(
     private var ticker: Job? = null
     private var screenOn = true
     private var silentTicks = 0
+    private var lastLogAt = 0L
 
     val active: Boolean get() = config.enabled
     val tint: Float get() = config.tint
@@ -88,6 +91,7 @@ internal class PaperController(
             onLookChanged()
             PaperSettings.publish(PaperReading())
         } else if (next.enabled && next != was) {
+            PaperLog.write(context, "correction", medianLux, shownNits ?: -1f, roomK, cctRaw, next)
             if (next.offsetStops != was.offsetStops || next.floorNits != was.floorNits || next.pace != was.pace) {
                 // Moved by hand: the user is looking, follow at once.
                 goalNits = null
@@ -105,7 +109,7 @@ internal class PaperController(
         if (!lux.isFinite() || lux < 0f) return
         silentTicks = 0
         samples.addLast(lux)
-        while (samples.size > 5) samples.removeFirst()
+        while (samples.size > 3) samples.removeFirst()
         medianLux = samples.sorted()[samples.size / 2]
     }
 
@@ -268,6 +272,10 @@ internal class PaperController(
         PaperSettings.publish(
             PaperReading(lux = lux, nits = next, dim = dim, roomK = roomK, cctRaw = cctRaw)
         )
+        if (now - lastLogAt >= LOG_EVERY_NS) {
+            lastLogAt = now
+            PaperLog.write(context, "sample", lux, next, roomK, cctRaw, config)
+        }
     }
 
     private suspend fun write(nits: Float) {
@@ -357,25 +365,27 @@ internal class PaperController(
         private const val TAG = "OpenLumen/Paper"
         private const val TICK_MS = 50L
         private const val SILENCE_TICKS = 20
+        /** One sensor line in the log every 30 s while the screen is on. */
+        private const val LOG_EVERY_NS = 30_000_000_000L
         /** Half a second of reading at screen on (calm and one-shot). */
         const val WAKE_READ_S = 0.5f
         /** Continuous: a change bigger than this is a real one... */
-        const val CHANGE_STOPS = 0.4f
+        const val CHANGE_STOPS = 0.25f
         /** ...once it holds this long (brighter) or this long (darker). */
-        const val RISE_HOLD_S = 0.6f
-        const val FALL_HOLD_S = 0.3f
+        const val RISE_HOLD_S = 0.2f
+        const val FALL_HOLD_S = 0.1f
         /** Near-zero light after a lit room: hand or pocket until it holds. */
         const val OCCLUDED_LUX = 2f
         const val OCCLUDED_HOLD_S = 2.5f
         /** Slow drift: followed when it holds for a while. */
         const val DRIFT_STOPS = 0.15f
-        const val DRIFT_HOLD_S = 4f
+        const val DRIFT_HOLD_S = 1.5f
         /** Calm: only a 4x change that holds 10 s. */
         const val CALM_HOLD_S = 10f
         /** Glide: eased, at most these many stops per second. */
-        const val GLIDE_TAU_S = 0.45f
-        const val RISE_RATE = 2.5f
-        const val FALL_RATE = 4f
+        const val GLIDE_TAU_S = 0.12f
+        const val RISE_RATE = 8f
+        const val FALL_RATE = 10f
         const val CALM_RATE = 0.6f
         const val MIN_RATE = 0.15f
         /** Smallest change written while gliding (1.4 percent). */

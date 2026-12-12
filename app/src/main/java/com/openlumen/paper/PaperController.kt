@@ -1,6 +1,10 @@
 package com.openlumen.paper
 
 import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.util.Log
 import com.openlumen.engine.PaperCurve
 import com.openlumen.engine.Su
@@ -12,52 +16,92 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sign
 
 /**
- * Paper mode (fork): follows the room's light the way a sheet of paper does.
+ * Paper mode v2 (fork): follows the room's light the way a sheet of paper does.
  *
- * Darkening is quick and brightening is slow, both in stops, and nothing is
- * written while the screen is off. The brightness written is also the one the
- * system keeps as the manual brightness, so the panel lights up at it instead
- * of the old saved value (the S20 FE briefly showed 420 nits on every screen
- * on while automatic brightness caught up).
+ * Two things are kept apart. The goal (what the room asks for) only changes
+ * for a real change of light, past small flickers and shadows, and how often
+ * it may change depends on [PaperPace]. The brightness on screen then glides
+ * to the goal in small steps (a few percent each, about 20 a second, through
+ * one root shell). In continuous pace a change ends in about 0.3 s, with
+ * the room, the way paper changes: a change that lags the room is what looks
+ * artificial (thread of 12 Dec).
+ *
+ * At screen on the panel starts at the last brightness written, which is also
+ * the system's saved manual brightness, so it never lights up brighter than
+ * it was. Nothing is written while the screen is off.
  */
 internal class PaperController(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val onDimChanged: suspend () -> Unit
+    private val onLookChanged: suspend () -> Unit
 ) {
     @Volatile var dim: Float = 0f
+        private set
+
+    /** Paper white times room warmth, before the preset; see [colorFor]. */
+    @Volatile var roomK: Int = 0
         private set
 
     private var config = PaperConfig()
     private val samples = ArrayDeque<Float>()
     @Volatile private var medianLux: Float = -1f
-    private var smoothedNits: Float? = null
+    private var shownNits: Float? = null
     private var writtenNits: Float? = null
+    private var goalNits: Float? = null
+    private var candidateSince: Long = 0L
+    private var candidateDir = 0f
+    private var wakeAt = 0L
+    private var waking = false
+    private var oneShotDone = false
+    private var calmReadjust = false
     private var ticker: Job? = null
     private var screenOn = true
     private var silentTicks = 0
+    private var lastLogAt = 0L
 
     val active: Boolean get() = config.enabled
+    val tint: Float get() = config.tint
+    val yellow: Float get() = config.yellow
+    val followRoomColor: Boolean get() = config.followRoomColor
 
     suspend fun setConfig(next: PaperConfig) {
         val was = config
         config = next
         if (next.enabled && !was.enabled) {
             takeManualBrightness()
+            startWake()
             startTicker()
+            updateColorSensor()
+            onLookChanged()
         } else if (!next.enabled && was.enabled) {
             stopTicker()
+            updateColorSensor()
             restoreBrightnessMode()
-            smoothedNits = null
+            shownNits = null
             writtenNits = null
+            goalNits = null
+            roomK = 0
             setDim(0f)
+            onLookChanged()
             PaperSettings.publish(PaperReading())
         } else if (next.enabled && next != was) {
-            // Offset changed by hand: follow at once, the user is looking.
-            smoothedNits = null
+            PaperLog.write(context, "correction", medianLux, shownNits ?: -1f, roomK, cctRaw, next)
+            if (next.offsetStops != was.offsetStops || next.floorNits != was.floorNits || next.pace != was.pace) {
+                // Moved by hand: the user is looking, follow at once.
+                goalNits = null
+                oneShotDone = false
+            }
+            if (next.followRoomColor != was.followRoomColor) {
+                updateColorSensor()
+                if (!next.followRoomColor) roomK = 0
+            }
+            onLookChanged()
         }
     }
 
@@ -65,23 +109,39 @@ internal class PaperController(
         if (!lux.isFinite() || lux < 0f) return
         silentTicks = 0
         samples.addLast(lux)
-        while (samples.size > 5) samples.removeFirst()
+        while (samples.size > 3) samples.removeFirst()
         medianLux = samples.sorted()[samples.size / 2]
     }
 
     fun screenOff() {
         screenOn = false
         stopTicker()
+        updateColorSensor()
         samples.clear()
+        medianLux = -1f
     }
 
     fun screenOn() {
         screenOn = true
-        if (config.enabled) startTicker()
+        if (config.enabled) {
+            startWake()
+            startTicker()
+            updateColorSensor()
+        }
     }
 
     fun stop() {
         stopTicker()
+        screenOn = false
+        updateColorSensor()
+    }
+
+    private fun startWake() {
+        wakeAt = System.nanoTime()
+        waking = true
+        oneShotDone = false
+        calmReadjust = false
+        candidateDir = 0f
     }
 
     private fun startTicker() {
@@ -91,9 +151,9 @@ internal class PaperController(
             while (isActive) {
                 delay(TICK_MS)
                 val now = System.nanoTime()
-                val dt = (now - last) / 1e9f
+                val dt = ((now - last) / 1e9f).coerceIn(0.001f, 0.5f)
                 last = now
-                step(dt)
+                step(now, dt)
             }
         }
     }
@@ -103,7 +163,7 @@ internal class PaperController(
         ticker = null
     }
 
-    private suspend fun step(dt: Float) {
+    private suspend fun step(now: Long, dt: Float) {
         // The light sensor only reports changes: in a dark room that holds
         // at 0 lux it may say nothing at all. After a second of silence, take
         // the silence as darkness.
@@ -113,29 +173,115 @@ internal class PaperController(
             medianLux = 0f
         }
         val lux = medianLux
-        val target = PaperCurve.paperNits(lux, config.offsetStops, config.floorNits)
-        val current = smoothedNits
-        val next = if (current == null) {
+        val asked = PaperCurve.paperNits(lux, config.offsetStops, config.floorNits)
+        val shown = shownNits ?: asked.also { shownNits = it }
+        val sinceWake = (now - wakeAt) / 1e9f
+
+        // 1) The goal.
+        val goal = goalNits
+        when {
+            goal == null -> {
+                goalNits = asked
+                calmReadjust = false
+            }
+            waking && config.pace != PaperPace.CONTINUOUS -> {
+                // Read the room for half a second, then decide once: darker
+                // at once, brighter only if the room asks for twice as much.
+                if (sinceWake >= WAKE_READ_S) {
+                    waking = false
+                    oneShotDone = true
+                    val d = PaperCurve.stops(asked, shown)
+                    if (d < 0f || d >= 1f) goalNits = asked
+                    calmReadjust = false
+                }
+            }
+            config.pace == PaperPace.ONE_SHOT -> Unit
+            config.pace == PaperPace.CALM -> {
+                // Only a big change (4x) that holds for 10 s, then slowly.
+                val d = PaperCurve.stops(asked, goal)
+                if (abs(d) >= 2f && sign(d) == candidateDir) {
+                    if ((now - candidateSince) / 1e9f >= CALM_HOLD_S) {
+                        goalNits = asked
+                        calmReadjust = true
+                        candidateDir = 0f
+                    }
+                } else if (abs(d) >= 2f) {
+                    candidateDir = sign(d)
+                    candidateSince = now
+                } else {
+                    candidateDir = 0f
+                }
+            }
+            else -> {
+                waking = false
+                // Continuous: past flickers. A real change (over a third of a
+                // stop) must hold briefly; a slow drift is followed too.
+                val d = PaperCurve.stops(asked, goal)
+                // A sudden fall to near darkness is usually a hand or a
+                // pocket over the sensor: hold the brightness a while longer.
+                val occluded = d < 0f && lux <= OCCLUDED_LUX && goal > config.floorNits * 1.5f
+                val hold = if (d > 0f) RISE_HOLD_S else if (occluded) OCCLUDED_HOLD_S else FALL_HOLD_S
+                val dir = sign(d)
+                if (abs(d) >= CHANGE_STOPS) {
+                    if (dir != candidateDir) {
+                        candidateDir = dir
+                        candidateSince = now
+                    } else if ((now - candidateSince) / 1e9f >= hold) {
+                        goalNits = asked
+                        candidateDir = 0f
+                    }
+                } else if (abs(d) >= DRIFT_STOPS) {
+                    if (dir != candidateDir) {
+                        candidateDir = dir
+                        candidateSince = now
+                    } else if ((now - candidateSince) / 1e9f >= DRIFT_HOLD_S) {
+                        goalNits = asked
+                        candidateDir = 0f
+                    }
+                } else {
+                    candidateDir = 0f
+                }
+            }
+        }
+
+        // 2) The glide.
+        val target = goalNits ?: asked
+        val delta = PaperCurve.stops(target, shown)
+        val next = if (abs(delta) < 0.005f) {
             target
         } else {
-            val tau = if (target < current) FALL_TAU_S else RISE_TAU_S
-            val k = 1f - exp(-dt / tau)
-            // Move in stops, so a step from 1 to 2 nits feels like 100 to 200.
-            val s = PaperCurve.stops(target, current) * k
-            current * 2.0.pow(s.toDouble()).toFloat()
+            val maxRate = when {
+                calmReadjust -> CALM_RATE
+                delta > 0f -> RISE_RATE
+                else -> FALL_RATE
+            }
+            val eased = delta * (1f - exp(-dt / GLIDE_TAU_S))
+            val minStep = MIN_RATE * dt
+            val limited = sign(delta) * min(max(abs(eased), minStep), maxRate * dt)
+            val s = if (abs(limited) > abs(delta)) delta else limited
+            shown * 2.0.pow(s.toDouble()).toFloat()
         }
-        smoothedNits = next
+        shownNits = next
         val written = writtenNits
-        if (written == null || abs(PaperCurve.stops(next, written)) >= WRITE_THRESHOLD_STOPS) {
+        if (written == null ||
+            abs(PaperCurve.stops(next, written)) >= WRITE_STEP_STOPS ||
+            (next == target && next != written)
+        ) {
             write(next)
         }
-        PaperSettings.publish(PaperReading(lux = lux, nits = next, dim = dim))
+        PaperSettings.publish(
+            PaperReading(lux = lux, nits = next, dim = dim, roomK = roomK, cctRaw = cctRaw)
+        )
+        if (now - lastLogAt >= LOG_EVERY_NS) {
+            lastLogAt = now
+            PaperLog.write(context, "sample", lux, next, roomK, cctRaw, config)
+        }
     }
 
     private suspend fun write(nits: Float) {
         val backlight = PaperCurve.backlightFor(nits)
         val res = Su.runCommand(
-            "cmd display set-brightness " + String.format(Locale.US, "%.4f", backlight)
+            "cmd display set-brightness " + String.format(Locale.US, "%.5f", backlight)
         )
         if (res.exitCode != 0) Log.w(TAG, "set-brightness failed: ${res.stdout.take(160)}")
         writtenNits = nits
@@ -143,9 +289,9 @@ internal class PaperController(
     }
 
     private suspend fun setDim(next: Float) {
-        if (abs(next - dim) < 0.01f && !(next == 0f && dim != 0f)) return
+        if (abs(next - dim) < 0.015f && !(next == 0f && dim != 0f)) return
         dim = next
-        onDimChanged()
+        onLookChanged()
     }
 
     private suspend fun takeManualBrightness() {
@@ -163,15 +309,108 @@ internal class PaperController(
         PaperSettings.saveBrightnessMode(context, null)
     }
 
+    // ---- Colour of the room's light (Samsung "light_cct" sensor) ----
+
+    private val sensorManager by lazy { context.getSystemService(SensorManager::class.java) }
+    private var cctSensor: Sensor? = null
+    private var cctListening = false
+    private val cctSamples = ArrayDeque<Int>()
+    @Volatile private var cctRaw: String = ""
+
+    private val cctListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val v = event.values
+            cctRaw = v.take(4).joinToString(" ") { String.format(Locale.US, "%.0f", it) }
+            val k = pickKelvin(v) ?: return
+            // In the dark the colour reading means nothing; keep the last.
+            if (medianLux in 0f..MIN_LUX_FOR_COLOR) return
+            cctSamples.addLast(k)
+            while (cctSamples.size > 7) cctSamples.removeFirst()
+            val median = cctSamples.sorted()[cctSamples.size / 2]
+            if (abs(median - roomK) >= 150) {
+                roomK = median
+                scope.launch { onLookChanged() }
+            }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    private fun findCctSensor(): Sensor? {
+        cctSensor?.let { return it }
+        val all = runCatching { sensorManager?.getSensorList(Sensor.TYPE_ALL) }.getOrNull().orEmpty()
+        val s = all.firstOrNull {
+            it.name.contains("cct", ignoreCase = true) || it.stringType.contains("cct", ignoreCase = true)
+        }
+        if (s == null) Log.i(TAG, "no colour (cct) sensor") else Log.i(TAG, "cct sensor: ${s.name} / ${s.stringType}")
+        cctSensor = s
+        return s
+    }
+
+    private fun updateColorSensor() {
+        val want = config.enabled && config.followRoomColor && screenOn
+        if (want && !cctListening) {
+            val s = findCctSensor() ?: return
+            cctListening = runCatching {
+                sensorManager?.registerListener(cctListener, s, SensorManager.SENSOR_DELAY_NORMAL) == true
+            }.getOrDefault(false)
+        } else if (!want && cctListening) {
+            runCatching { sensorManager?.unregisterListener(cctListener) }
+            cctListening = false
+            cctSamples.clear()
+        }
+    }
+
     companion object {
         private const val TAG = "OpenLumen/Paper"
-        private const val TICK_MS = 250L
-        /** Time constant when the room gets darker: the screen follows quickly. */
-        const val FALL_TAU_S = 1.5f
-        /** When it gets brighter: slow, never a jump of light into the eyes. */
-        const val RISE_TAU_S = 8f
-        /** Smallest change written, in stops (about 4 percent). */
-        const val WRITE_THRESHOLD_STOPS = 0.06f
-        private const val SILENCE_TICKS = 4
+        private const val TICK_MS = 50L
+        private const val SILENCE_TICKS = 20
+        /** One sensor line in the log every 30 s while the screen is on. */
+        private const val LOG_EVERY_NS = 30_000_000_000L
+        /** Half a second of reading at screen on (calm and one-shot). */
+        const val WAKE_READ_S = 0.5f
+        /** Continuous: a change bigger than this is a real one... */
+        const val CHANGE_STOPS = 0.25f
+        /** ...once it holds this long (brighter) or this long (darker). */
+        const val RISE_HOLD_S = 0.2f
+        const val FALL_HOLD_S = 0.1f
+        /** Near-zero light after a lit room: hand or pocket until it holds. */
+        const val OCCLUDED_LUX = 2f
+        const val OCCLUDED_HOLD_S = 2.5f
+        /** Slow drift: followed when it holds for a while. */
+        const val DRIFT_STOPS = 0.15f
+        const val DRIFT_HOLD_S = 1.5f
+        /** Calm: only a 4x change that holds 10 s. */
+        const val CALM_HOLD_S = 10f
+        /** Glide: eased, at most these many stops per second. */
+        const val GLIDE_TAU_S = 0.12f
+        const val RISE_RATE = 8f
+        const val FALL_RATE = 10f
+        const val CALM_RATE = 0.6f
+        const val MIN_RATE = 0.15f
+        /** Smallest change written while gliding (1.4 percent). */
+        const val WRITE_STEP_STOPS = 0.02f
+        const val MIN_LUX_FOR_COLOR = 5f
+
+        /**
+         * The S20 FE's cct sensor layout is not documented: take the first
+         * value after the first that looks like a colour temperature, else
+         * the first. Shown raw on the card so it can be checked.
+         */
+        fun pickKelvin(v: FloatArray): Int? {
+            fun ok(x: Float) = x.isFinite() && x in 1500f..12000f
+            for (i in 1 until v.size) if (ok(v[i])) return v[i].toInt()
+            return v.firstOrNull()?.takeIf { ok(it) }?.toInt()
+        }
+
+        /**
+         * Paper white (tint, cream) and, when on, the room's warmth, as
+         * per-channel multipliers for a preset whose white is [presetK].
+         */
+        fun colorFor(tint: Float, yellow: Float, roomK: Int, presetK: Int): FloatArray {
+            val p = PaperCurve.paperColor(tint, yellow)
+            val w = PaperCurve.ambientWarmth(presetK, roomK)
+            return floatArrayOf(p[0] * w[0], p[1] * w[1], p[2] * w[2])
+        }
     }
 }

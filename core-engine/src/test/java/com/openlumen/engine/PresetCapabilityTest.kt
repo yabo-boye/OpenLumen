@@ -46,7 +46,7 @@ class PresetCapabilityTest {
         }
 
         assertThat(mixing.map { it.key })
-            .containsExactly("gray", "protan", "deutan", "tritan")
+            .containsExactly("gray", "cf_amber", "cf_red", "protan", "deutan", "tritan")
         for (entry in mixing) {
             assertThat(entry.matrix.daltonizer).isNotEqualTo(Daltonizer.NONE)
         }

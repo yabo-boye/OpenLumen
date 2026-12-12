@@ -128,6 +128,33 @@ object Presets {
         matrixBb = 0.14076f
     )
 
+    /**
+     * CF.lumen's own amber, copied from the matrix CF.lumen 3.74 sends to
+     * SurfaceFlinger on the S20 FE (read with dumpsys, 12 Dec 2026):
+     * red = Rec. 601 luma, green = 0.75 x luma, blue = 0. Unlike [AMBER] over
+     * grayscale it keeps no blue at all and uses the Rec. 601 weights, so a
+     * red or orange element reads brighter than under Rec. 709.
+     */
+    val CF_AMBER = cfTint(1.00f, 0.749f, 0.00f)
+
+    /** CF.lumen-style red: Rec. 601 luma into red only. */
+    val CF_RED = cfTint(1.00f, 0.00f, 0.00f)
+
+    private fun cfTint(r: Float, g: Float, b: Float) = LumenMatrix(
+        r = r,
+        g = g,
+        b = b,
+        daltonizer = Daltonizer.MONOCHROMACY,
+        hasColorMatrix = true,
+        matrixRr = r * CF_LUMA_R, matrixRg = r * CF_LUMA_G, matrixRb = r * CF_LUMA_B,
+        matrixGr = g * CF_LUMA_R, matrixGg = g * CF_LUMA_G, matrixGb = g * CF_LUMA_B,
+        matrixBr = b * CF_LUMA_R, matrixBg = b * CF_LUMA_G, matrixBb = b * CF_LUMA_B
+    )
+
+    private const val CF_LUMA_R = 0.299f
+    private const val CF_LUMA_G = 0.587f
+    private const val CF_LUMA_B = 0.114f
+
     data class Entry(val key: String, val displayName: String, val matrix: LumenMatrix)
 
     val ALL: List<Entry> = listOf(
@@ -135,6 +162,8 @@ object Presets {
         Entry("night",    "Night",       NIGHT),
         Entry("amber",    "Amber",       AMBER),
         Entry("red",      "Red",         RED),
+        Entry("cf_amber", "CF Amber",    CF_AMBER),
+        Entry("cf_red",   "CF Red",      CF_RED),
         Entry("salmon",   "Salmon",      SALMON),
         Entry("sepia",    "Sepia",       SEPIA),
         Entry("gray",     "Grayscale",   GRAY),

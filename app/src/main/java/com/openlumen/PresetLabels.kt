@@ -11,6 +11,8 @@ fun presetNameRes(key: String): Int? = when (key) {
     "night" -> R.string.preset_name_night
     "amber" -> R.string.preset_name_amber
     "red" -> R.string.preset_name_red
+    "cf_amber" -> R.string.preset_name_cf_amber
+    "cf_red" -> R.string.preset_name_cf_red
     "salmon" -> R.string.preset_name_salmon
     "sepia" -> R.string.preset_name_sepia
     "gray" -> R.string.preset_name_gray
@@ -35,6 +37,7 @@ fun presetNameRes(key: String): Int? = when (key) {
 @StringRes
 fun presetDescriptionRes(key: String): Int? = when (key) {
     "smart_dark" -> R.string.preset_desc_smart_dark
+    "cf_amber", "cf_red" -> R.string.preset_desc_cf
     else -> null
 }
 

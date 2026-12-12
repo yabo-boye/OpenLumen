@@ -71,6 +71,9 @@
     <string name="preset_name_night">Night</string>
     <string name="preset_name_amber">Amber</string>
     <string name="preset_name_red">Red</string>
+    <string name="preset_name_cf_amber">CF Amber</string>
+    <string name="preset_name_cf_red">CF Red</string>
+    <string name="preset_desc_cf">The same colour matrix CF.lumen uses: gray with Rec. 601 weights, no blue.</string>
     <string name="preset_name_salmon">Salmon</string>
     <string name="preset_name_sepia">Sepia</string>
     <string name="preset_name_gray">Grayscale</string>

@@ -54,7 +54,8 @@ object PaperCurve {
         offsetStops: Float,
         floorNits: Float = DEFAULT_FLOOR_NITS,
         postStops: Float = 0f,
-        lineageCurve: Boolean = false
+        lineageCurve: Boolean = false,
+        reflectance: Float = PAPER_REFLECTANCE
     ): Float {
         val l = if (lux.isFinite() && lux > 0f) lux else 0f
         if (lineageCurve) {
@@ -64,7 +65,7 @@ object PaperCurve {
         }
         // v2: the offset moves the lit-room side only; the dark-room floor has
         // a slider of its own, so the two can be set apart.
-        val paper = PAPER_REFLECTANCE * l / PI.toFloat() * 2.0.pow(offsetStops.toDouble()).toFloat()
+        val paper = reflectance.coerceIn(0.1f, 1f) * l / PI.toFloat() * 2.0.pow(offsetStops.toDouble()).toFloat()
         val base = paper.coerceAtLeast(floorNits.coerceAtLeast(0.05f))
         return (base * 2.0.pow(postStops.toDouble()).toFloat()).coerceIn(0.05f, maxNits)
     }

@@ -46,8 +46,42 @@ class AutoLocationRefresher @Inject constructor(
         }.onFailure { Log.w(TAG, "auto location write failed: ${it.message}") }
     }
 
+    @Volatile private var lastBackgroundMs = 0L
+
+    /**
+     * Fork (Papel build 2): the same refresh from the service, while the app
+     * is closed, at most every two hours (called at screen on). Tries the
+     * normal path first (works while any of the app is visible), then the
+     * system's last known fix read as root. Only for a location the user set
+     * to follow the device.
+     */
+    suspend fun refreshInBackground(
+        context: Context,
+        paperUsesSun: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (nowMs - lastBackgroundMs < BACKGROUND_INTERVAL_MS) return
+        val schedule = prefs.flow.first().schedule
+        if (!schedule.autoLocation) return
+        if (!shouldRefreshAutoLocation(schedule) && !paperUsesSun) return
+        lastBackgroundMs = nowMs
+        val fix = runCatching { DeviceLocation.fix(context, nowMs) }.getOrNull()
+            ?: RootLocation.fix(nowMs)
+            ?: return
+        val zone = ZoneId.systemDefault().id
+        runCatching {
+            prefs.update { current ->
+                if (!current.schedule.autoLocation) return@update current
+                applyAutoLocationFix(current.schedule, fix, zone, nowMs)
+                    ?.let { current.copy(schedule = it) }
+                    ?: current
+            }
+        }.onFailure { Log.w(TAG, "background location write failed: ${it.message}") }
+    }
+
     private companion object {
         const val TAG = "OpenLumen/AutoLocation"
         const val MIN_INTERVAL_MS = 15L * 60 * 1000
+        const val BACKGROUND_INTERVAL_MS = 2L * 60 * 60 * 1000
     }
 }

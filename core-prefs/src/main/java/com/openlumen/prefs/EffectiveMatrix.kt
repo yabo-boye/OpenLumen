@@ -5,7 +5,8 @@ import com.openlumen.engine.LumenMatrix
 import com.openlumen.engine.Presets
 import com.openlumen.engine.composeDim
 import com.openlumen.engine.safeLevels
-import com.openlumen.engine.withContrast
+import com.openlumen.engine.grayLevelsToLinear
+import com.openlumen.engine.withPerceptualContrast
 import com.openlumen.engine.withGrayscale
 import com.openlumen.engine.withLevels
 
@@ -36,14 +37,23 @@ fun Preferences.effectiveMatrix(): LumenMatrix {
             dim = composeDim(scaled.dim, dim),
             amoledClamp = amoledBlackClamp
         )
-        .withContrast(contrast.coerceIn(Preferences.CONTRAST_MIN, Preferences.CONTRAST_MAX))
+        // Fork (Papel build 2): around the eye's middle gray, never lifting black.
+        .withPerceptualContrast(contrast.coerceIn(Preferences.CONTRAST_MIN, Preferences.CONTRAST_MAX))
         // Last, so the gray is taken from the source pixel and everything
         // above, tint, dim and contrast included, is applied to it.
         .let { if (grayscale) it.withGrayscale(1f) else it }
         // The black and white points act on the finished picture (#34), so
         // they come after contrast. The matrix applies them last wherever
         // they are set; setting them here keeps the order easy to read.
-        .withLevels(blackPoint, whitePoint)
+        // Fork: the sliders are percent of gray; the 1015 matrix works in
+        // linear light (measured 19 Dec), so decode them first.
+        .withPaperLevels(blackPoint, whitePoint)
+}
+
+/** Fork: black and white points given as percent of gray, applied in linear light. */
+fun LumenMatrix.withPaperLevels(blackGray: Float, whiteGray: Float): LumenMatrix {
+    val (b, w) = grayLevelsToLinear(blackGray, whiteGray)
+    return withLevels(b, w)
 }
 
 /**

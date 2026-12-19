@@ -29,12 +29,16 @@ import com.openlumen.diagnostics.DiagnosticsLog
 import com.openlumen.engine.DriverProbe
 import com.openlumen.engine.EngineKind
 import com.openlumen.engine.LumenMatrix
+import com.openlumen.engine.levelsRelativeToDim
+import com.openlumen.engine.withPerceptualContrast
 import com.openlumen.prefs.DirectBootStateStore
 import com.openlumen.prefs.Preferences
 import com.openlumen.prefs.PreferencesStore
 import com.openlumen.prefs.toggledFilterEnabled
 import com.openlumen.prefs.withBlackPoint
 import com.openlumen.prefs.withFilterEnabled
+import com.openlumen.prefs.withPaperLevels
+import com.openlumen.prefs.schedulePresetKeyOrNull
 import com.openlumen.prefs.withWhitePoint
 import com.openlumen.schedule.AmbientLightGate
 import com.openlumen.schedule.LightSensorAdapter
@@ -84,6 +88,7 @@ class LumenService : LifecycleService() {
     @Inject lateinit var directBootState: DirectBootStateStore
     @Inject lateinit var probe: DriverProbe
     @Inject lateinit var lightSensor: LightSensorAdapter
+    @Inject lateinit var autoLocation: com.openlumen.location.AutoLocationRefresher
 
     @Volatile private var preferencesObserved: Boolean = false
     private lateinit var engineController: EngineController
@@ -164,6 +169,16 @@ class LumenService : LifecycleService() {
                 Intent.ACTION_SCREEN_ON -> {
                     paperSubscription.restart(paper.active)
                     paper.screenOn()
+                    // Fork: keep the solar location current while the app is closed.
+                    lifecycleScope.launch {
+                        runCatching {
+                            autoLocation.refreshInBackground(
+                                this@LumenService,
+                                paperUsesSun = paper.active &&
+                                    com.openlumen.paper.PaperSettings.config.value.solarWarm > 0f
+                            )
+                        }
+                    }
                     if (engineController.activeEngineKind() == EngineKind.SURFACE_FLINGER) {
                         // Fork (sem flash): restart the sensor, keep the last
                         // lux, write nothing. The next real lux sample decides.
@@ -854,25 +869,36 @@ class LumenService : LifecycleService() {
         )
         val phase = filterPhase(p, mode, scheduleActive, lightActive, now)
         val paperDim = if (paper.active) paper.dim else 0f
+        // Fork (Papel build 2): with paper mode on, contrast and the black and
+        // white points apply all day, also where the schedule shows no preset
+        // (off, or a plain day temperature), since they are about the panel
+        // and the eye, not the evening.
+        val paperLevelsWanted = paper.active &&
+            (phase == FilterPhase.OFF || (phase == FilterPhase.DAY && schedulePresetKeyOrNull(p.schedule.dayPresetKey) == null))
+        fun LumenMatrix.withPaperLook(): LumenMatrix = if (!paperLevelsWanted) this else
+            withPerceptualContrast(p.contrast.coerceIn(Preferences.CONTRAST_MIN, Preferences.CONTRAST_MAX))
+                .withPaperLevels(p.blackPoint, p.whitePoint)
         val baseMatrix = if (phase == FilterPhase.OFF) {
-            LumenMatrix.IDENTITY.copy(dim = paperDim)
+            LumenMatrix.IDENTITY.withPaperLook().copy(dim = paperDim)
         } else {
-            phaseMatrix(p, phase, now).let { m ->
+            phaseMatrix(p, phase, now).withPaperLook().let { m ->
                 if (paperDim > 0f) m.copy(dim = com.openlumen.engine.composeDim(m.dim, paperDim)) else m
             }
-        }
+        }.let { m -> if (paperDim > 0f) m.levelsRelativeToDim(paperDim) else m }
+        val paperLevelsOn = paperLevelsWanted && (baseMatrix.hasLevels || p.contrast != 1f)
         // Fork: paper mode's own white (tint, cream, room warmth) on top.
         val paperColor = if (paper.active) {
             com.openlumen.paper.PaperController.colorFor(
                 paper.tint,
                 paper.yellow,
                 paper.warmK,
-                com.openlumen.engine.Kelvin.fromRgb(baseMatrix.r, baseMatrix.g, baseMatrix.b)
+                com.openlumen.engine.Kelvin.fromRgb(baseMatrix.r, baseMatrix.g, baseMatrix.b),
+                paper.stock
             ).takeIf { c -> c.any { kotlin.math.abs(it - 1f) > 0.002f } }
         } else {
             null
         }
-        val shouldBeActive = phase != FilterPhase.OFF || paperDim > 0f || paperColor != null
+        val shouldBeActive = phase != FilterPhase.OFF || paperDim > 0f || paperColor != null || paperLevelsOn
         val matrix = if (paperColor == null) baseMatrix else baseMatrix.timesRgb(paperColor)
         // Day to evening, evening to bedtime and back are schedule transitions
         // like off to on, so they fade; the gate alone would treat them as a

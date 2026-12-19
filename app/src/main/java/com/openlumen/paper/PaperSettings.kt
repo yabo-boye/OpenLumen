@@ -2,7 +2,10 @@ package com.openlumen.paper
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.openlumen.engine.CalPoint
+import com.openlumen.engine.PaperCalibration
 import com.openlumen.engine.PaperCurve
+import com.openlumen.engine.PaperStock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,21 +60,40 @@ data class PaperConfig(
     /** Which sensor value is kelvin; -1 = guess. */
     val cctIndex: Int = -1,
     /** Use LineageOS's own lux-to-nits curve instead of the paper line. */
-    val lineageCurve: Boolean = false
+    val lineageCurve: Boolean = false,
+    /** Reference paper: the white's colour and the curve's reflectance. */
+    val stock: PaperStock = PaperStock.NONE,
+    /** Sheet-test points, per film (the film changes what both sensor and eye get). */
+    val calibration: Map<PaperFilm, List<CalPoint>> = emptyMap(),
+    /** Use the sheet-test curve for the current film when it has points. */
+    val useCalibration: Boolean = true,
+    /** Light/dark system theme by the room's light, switched only while the screen is off. */
+    val autoTheme: Boolean = false,
+    /** Above this many lux the theme turns light. */
+    val themeLux: Float = 150f
 ) {
+    /** Points for the film in use. */
+    val points: List<CalPoint> get() = calibration[film].orEmpty()
+    /** True when the brightness comes from the sheet test. */
+    val calibrated: Boolean get() = useCalibration && points.isNotEmpty() && !lineageCurve
+
     val bands: FloatArray get() = floatArrayOf(bandDark, bandIndoor, bandBright, bandSun)
 }
 
 /** Live readings the card shows. */
 data class PaperReading(
     val lux: Float = -1f,
+    /** The sensor's own lux, before any film factor (what the sheet test saves). */
+    val rawLux: Float = -1f,
     val nits: Float = -1f,
     val dim: Float = 0f,
     /** Warmest white now (room, low light, sun), kelvin; 0 = none. */
     val roomK: Int = 0,
     val cctRaw: String = "",
     /** The colour sensor's own reading, kelvin; 0 = none. */
-    val sensorK: Int = 0
+    val sensorK: Int = 0,
+    /** Where the brightness came from: "folha", "papel" or "Lineage". */
+    val source: String = ""
 )
 
 object PaperSettings {
@@ -83,6 +105,34 @@ object PaperSettings {
     val config: StateFlow<PaperConfig> = _config.asStateFlow()
     private val _reading = MutableStateFlow(PaperReading())
     val reading: StateFlow<PaperReading> = _reading.asStateFlow()
+
+    /**
+     * Sheet test in progress: the nits the user is matching to the sheet, or
+     * null. Not saved: leaving the screen ends it.
+     */
+    private val _calibrating = MutableStateFlow<Float?>(null)
+    val calibrating: StateFlow<Float?> = _calibrating.asStateFlow()
+
+    fun setCalibrating(nits: Float?) {
+        _calibrating.value = nits?.coerceIn(0.3f, PaperCurve.maxNits)
+    }
+
+    /** Saves the point (room now, nits matched) for the film in use. */
+    fun recordPoint(context: Context, lux: Float, nits: Float) {
+        if (lux < 0f || !nits.isFinite()) return
+        update(context) { c ->
+            val next = PaperCalibration.add(c.points, CalPoint(lux, nits))
+            c.copy(calibration = c.calibration + (c.film to next))
+        }
+    }
+
+    fun clearPoints(context: Context, film: PaperFilm) {
+        update(context) { c -> c.copy(calibration = c.calibration - film) }
+    }
+
+    fun removePoint(context: Context, point: CalPoint) {
+        update(context) { c -> c.copy(calibration = c.calibration + (c.film to (c.points - point))) }
+    }
 
     @Synchronized
     fun init(context: Context) {
@@ -110,7 +160,15 @@ object PaperSettings {
             lowLightWarm = p.getFloat("low_light_warm", 0f),
             solarWarm = p.getFloat("solar_warm", 0f),
             cctIndex = p.getInt("cct_index", -1),
-            lineageCurve = p.getBoolean("lineage_curve", false)
+            lineageCurve = p.getBoolean("lineage_curve", false),
+            stock = runCatching { PaperStock.valueOf(p.getString("stock", null) ?: "") }
+                .getOrDefault(PaperStock.NONE),
+            calibration = PaperFilm.entries.associateWith {
+                PaperCalibration.decode(p.getString("cal_" + it.name, null))
+            }.filterValues { it.isNotEmpty() },
+            useCalibration = p.getBoolean("use_cal", true),
+            autoTheme = p.getBoolean("auto_theme", false),
+            themeLux = p.getFloat("theme_lux", 150f)
         )
     }
 
@@ -140,7 +198,8 @@ object PaperSettings {
                 bandSun = it.bandSun.coerceIn(-2f, 2f),
                 lowLightWarm = it.lowLightWarm.coerceIn(0f, 1f),
                 solarWarm = it.solarWarm.coerceIn(0f, 1f),
-                cctIndex = it.cctIndex.coerceIn(-1, 7)
+                cctIndex = it.cctIndex.coerceIn(-1, 7),
+                themeLux = it.themeLux.coerceIn(5f, 5000f)
             )
         }
         _config.value = next
@@ -152,7 +211,15 @@ object PaperSettings {
             ?.putFloat("band_bright", next.bandBright)?.putFloat("band_sun", next.bandSun)
             ?.putString("film", next.film.name)
             ?.putFloat("low_light_warm", next.lowLightWarm)?.putFloat("solar_warm", next.solarWarm)
-            ?.putInt("cct_index", next.cctIndex)?.putBoolean("lineage_curve", next.lineageCurve)?.apply()
+            ?.putInt("cct_index", next.cctIndex)?.putBoolean("lineage_curve", next.lineageCurve)
+            ?.putString("stock", next.stock.name)?.putBoolean("use_cal", next.useCalibration)
+            ?.putBoolean("auto_theme", next.autoTheme)?.putFloat("theme_lux", next.themeLux)
+            ?.also { e ->
+                PaperFilm.entries.forEach { f ->
+                    val pts = next.calibration[f].orEmpty()
+                    if (pts.isEmpty()) e.remove("cal_" + f.name) else e.putString("cal_" + f.name, PaperCalibration.encode(pts))
+                }
+            }?.apply()
     }
 
     internal fun publish(reading: PaperReading) {

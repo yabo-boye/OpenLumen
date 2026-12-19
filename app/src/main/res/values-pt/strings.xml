@@ -24,7 +24,7 @@
     <string name="home_contrast_value">%1$.2f×</string>
     <string name="home_contrast_state">%1$.2f vezes</string>
     <string name="home_levels_title">Níveis</string>
-    <string name="home_levels_subtitle">O ponto preto define qual cinza aparece como preto. O ponto branco define qual cinza aparece como branco total. Aplicado depois do contraste.</string>
+    <string name="home_levels_subtitle">O ponto preto define qual cinza aparece como preto. O ponto branco define qual cinza aparece como branco total. Aplicado depois do contraste. Em % de cinza, como o olho vê: 2% corta só os cinzas mais escuros. O preto nunca sobe (AMOLED).</string>
     <string name="home_levels_reset">Redefinir</string>
     <string name="home_levels_reset_done">Níveis redefinidos</string>
     <string name="home_levels_unsupported">O driver em uso não consegue mover o ponto preto nem o branco, então os níveis ficam sem efeito. SurfaceFlinger consegue mostrar.</string>

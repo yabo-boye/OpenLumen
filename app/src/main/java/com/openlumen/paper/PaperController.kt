@@ -6,7 +6,9 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.util.Log
+import com.openlumen.engine.PaperCalibration
 import com.openlumen.engine.PaperCurve
+import com.openlumen.engine.PaperStock
 import com.openlumen.engine.Su
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -71,6 +73,7 @@ internal class PaperController(
     val tint: Float get() = config.tint
     val yellow: Float get() = config.yellow
     val followRoomColor: Boolean get() = config.followRoomColor
+    val stock: PaperStock get() = config.stock
 
     suspend fun setConfig(next: PaperConfig) {
         val was = config
@@ -96,7 +99,9 @@ internal class PaperController(
         } else if (next.enabled && next != was) {
             PaperLog.write(context, "correction", medianLux, shownNits ?: -1f, roomK, cctRaw, next)
             if (next.offsetStops != was.offsetStops || next.floorNits != was.floorNits ||
-                next.pace != was.pace || next.lineageCurve != was.lineageCurve || next.bands.contentEquals(was.bands).not() || next.film != was.film
+                next.pace != was.pace || next.lineageCurve != was.lineageCurve || next.bands.contentEquals(was.bands).not() || next.film != was.film ||
+                next.stock != was.stock || next.calibration != was.calibration ||
+                next.useCalibration != was.useCalibration
             ) {
                 // Moved by hand: the user is looking, follow at once.
                 goalNits = null
@@ -115,12 +120,30 @@ internal class PaperController(
     fun onLux(lux: Float) {
         if (!lux.isFinite() || lux < 0f) return
         silentTicks = 0
-        samples.addLast(lux * config.film.sensorFactor)
+        // Raw: the film factor is applied in step(), and not at all when the
+        // sheet test for this film already saw the room through the film.
+        samples.addLast(lux)
         while (samples.size > 3) samples.removeFirst()
         medianLux = samples.sorted()[samples.size / 2]
     }
 
     fun screenOff() {
+        if (config.enabled && config.autoTheme && luxLogEma.isFinite()) {
+            // Dark to light theme is a big change of light on screen, so it
+            // happens only here, with the panel off: never a flash.
+            val lux = 10.0.pow(luxLogEma.toDouble()).toFloat()
+            val wantLight = when (lightTheme) {
+                true -> lux >= config.themeLux / 2f
+                false -> lux >= config.themeLux
+                null -> lux >= config.themeLux
+            }
+            if (wantLight != lightTheme) {
+                lightTheme = wantLight
+                scope.launch {
+                    Su.runCommand("cmd uimode night " + if (wantLight) "no" else "yes")
+                }
+            }
+        }
         screenOn = false
         stopTicker()
         updateColorSensor()
@@ -170,6 +193,12 @@ internal class PaperController(
         ticker = null
     }
 
+    /** Slow average of the light (log10 lux, ~5 s), for the theme decision. */
+    private var luxLogEma: Float = Float.NaN
+    /** The theme this controller last set; null = not set yet. */
+    private var lightTheme: Boolean? = null
+    private var wasChecking = false
+
     private suspend fun step(now: Long, dt: Float) {
         // The light sensor only reports changes: in a dark room that holds
         // at 0 lux it may say nothing at all. After a second of silence, take
@@ -179,15 +208,41 @@ internal class PaperController(
             if (silentTicks < SILENCE_TICKS) return
             medianLux = 0f
         }
-        val lux = medianLux
-        val post = PaperCurve.bandStops(lux, config.bands) + config.film.screenStops
-        val asked = PaperCurve.paperNits(lux, config.offsetStops, config.floorNits, post, config.lineageCurve)
+        val rawLux = medianLux
+        val calibrated = config.calibrated
+        // The sheet test was done through the film, so its lux and nits already
+        // carry the film; only the guessed film factors need applying otherwise.
+        val lux = if (calibrated) rawLux else rawLux * config.film.sensorFactor
+        val l10 = kotlin.math.log10(lux.coerceAtLeast(0.5f))
+        luxLogEma = if (luxLogEma.isNaN()) l10 else luxLogEma + (l10 - luxLogEma) * (dt / 5f).coerceAtMost(1f)
+        val bands = PaperCurve.bandStops(lux, config.bands)
+        val checking = PaperSettings.calibrating.value
+        if (checking == null && wasChecking) goalNits = null
+        wasChecking = checking != null
+        val (asked, source) = when {
+            checking != null -> checking to "teste da folha"
+            calibrated -> {
+                val base = PaperCalibration.nits(lux, config.points) ?: config.floorNits
+                (base * 2.0.pow((config.offsetStops + bands).toDouble()).toFloat())
+                    .coerceIn(0.05f, PaperCurve.maxNits) to "folha"
+            }
+            else -> PaperCurve.paperNits(
+                lux, config.offsetStops, config.floorNits, bands + config.film.screenStops,
+                config.lineageCurve, config.stock.reflectance
+            ) to (if (config.lineageCurve) "Lineage" else "papel")
+        }
         val shown = shownNits ?: asked.also { shownNits = it }
         val sinceWake = (now - wakeAt) / 1e9f
 
         // 1) The goal.
         val goal = goalNits
         when {
+            checking != null -> {
+                // Sheet test: the user is matching by hand, follow at once.
+                goalNits = checking
+                waking = false
+                candidateDir = 0f
+            }
             goal == null -> {
                 goalNits = asked
                 calmReadjust = false
@@ -280,7 +335,10 @@ internal class PaperController(
         }
         refreshWarmth(now)
         PaperSettings.publish(
-            PaperReading(lux = lux, nits = next, dim = dim, roomK = warmK, cctRaw = cctRaw, sensorK = roomK)
+            PaperReading(
+                lux = lux, rawLux = rawLux, nits = next, dim = dim, roomK = warmK,
+                cctRaw = cctRaw, sensorK = roomK, source = source
+            )
         )
         if (now - lastLogAt >= LOG_EVERY_NS) {
             lastLogAt = now
@@ -446,10 +504,19 @@ internal class PaperController(
          * Paper white (tint, cream) and, when on, the room's warmth, as
          * per-channel multipliers for a preset whose white is [presetK].
          */
-        fun colorFor(tint: Float, yellow: Float, roomK: Int, presetK: Int): FloatArray {
+        fun colorFor(
+            tint: Float,
+            yellow: Float,
+            roomK: Int,
+            presetK: Int,
+            stock: PaperStock = PaperStock.NONE
+        ): FloatArray {
             val p = PaperCurve.paperColor(tint, yellow)
             val w = PaperCurve.ambientWarmth(presetK, roomK)
-            return floatArrayOf(p[0] * w[0], p[1] * w[1], p[2] * w[2])
+            val s = stock.rgb
+            val out = floatArrayOf(p[0] * w[0] * s[0], p[1] * w[1] * s[1], p[2] * w[2] * s[2])
+            val m = out.maxOrNull()?.takeIf { it > 0f } ?: 1f
+            return floatArrayOf(out[0] / m, out[1] / m, out[2] / m)
         }
     }
 }

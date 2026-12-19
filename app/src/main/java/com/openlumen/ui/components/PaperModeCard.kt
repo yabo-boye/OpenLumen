@@ -1,6 +1,12 @@
 package com.openlumen.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,7 +34,9 @@ import com.openlumen.paper.PaperConfig
 import com.openlumen.paper.PaperFilm
 import com.openlumen.paper.PaperPace
 import com.openlumen.paper.PaperSettings
+import com.openlumen.engine.PaperCalibration
 import com.openlumen.engine.PaperCurve
+import com.openlumen.engine.PaperStock
 import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.pow
@@ -111,6 +119,35 @@ fun PaperModeCard() {
                 steps = 9
             ) { v -> save { it.copy(yellow = v) } }
 
+            // ---- Light mode: the white of a real paper ----
+            Text("Branco da tela (papel de referência)", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "Para o modo claro: o branco toma a cor do papel escolhido e o brilho usa a " +
+                    "refletância dele (o e-ink do Kindle reflete ~45%, por isso é mais calmo).",
+                style = MaterialTheme.typography.bodySmall
+            )
+            PaperStock.entries.forEach { st ->
+                PaceRow(config.stock == st, st.label, stockDetail(st)) { save { it.copy(stock = st) } }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Tema claro/escuro pela luz", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "claro acima do limite, escuro abaixo da metade dele; só troca com a tela apagada (sem clarão)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(checked = config.autoTheme, onCheckedChange = { on -> save { it.copy(autoTheme = on) } })
+            }
+            if (config.autoTheme) {
+                StepSlider(
+                    label = { v -> String.format(Locale.US, "Claro acima de %.0f lux", 10.0.pow(v.toDouble())) },
+                    value = kotlin.math.log10(config.themeLux),
+                    range = 1f..3.5f,
+                    steps = 9
+                ) { v -> save { it.copy(themeLux = 10.0.pow(v.toDouble()).toFloat()) } }
+            }
+
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     "Nunca mais fria que a luz do ambiente",
@@ -163,9 +200,19 @@ fun PaperModeCard() {
                 save { it.copy(film = PaperFilm.GLOSSY) }
             }
 
+            if (config.points.isNotEmpty() && config.useCalibration) {
+                Text(
+                    "Esta película tem teste da folha: os valores iniciais acima não são usados.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            SheetTest(config, reading.rawLux, save)
+
             if (reading.lux >= 0f) {
                 Text(
                     String.format(Locale.US, "Ambiente %.0f lux · tela ", reading.lux) + nits(reading.nits) +
+                        (if (reading.source.isNotEmpty()) " (${reading.source})" else "") +
                         (if (reading.dim > 0f) String.format(Locale.US, " · matriz −%.0f%%", reading.dim * 100f) else "") +
                         (if (reading.roomK > 0) " · branco ${reading.roomK} K" else "") +
                         (if (config.followRoomColor) {
@@ -175,6 +222,86 @@ fun PaperModeCard() {
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+        }
+    }
+}
+
+private fun stockDetail(s: PaperStock): String = when (s) {
+    PaperStock.NONE -> "branco do painel, sem mudança"
+    PaperStock.OFFICE -> "branco de escritório, quase neutro"
+    PaperStock.NOTEBOOK -> "levemente creme"
+    PaperStock.BOOK -> "creme de livro (pólen)"
+    PaperStock.KINDLE -> "branco do e-ink, mais escuro e um pouco quente"
+}
+
+/**
+ * The sheet test ("folha sob a mesma luz"): hold a sheet of paper beside the
+ * phone, match the white box to it, save. Each saved point is one room.
+ */
+@Composable
+private fun SheetTest(config: PaperConfig, rawLux: Float, save: ((PaperConfig) -> PaperConfig) -> Unit) {
+    val context = LocalContext.current
+    val checking by PaperSettings.calibrating.collectAsState()
+    DisposableEffect(Unit) { onDispose { PaperSettings.setCalibrating(null) } }
+    val log2 = { x: Float -> (ln(x.toDouble()) / ln(2.0)).toFloat() }
+
+    Text("Teste da folha (curva pessoal)", style = MaterialTheme.typography.labelLarge)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f)) {
+            Text("Usar a curva da folha", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "película atual: ${config.points.size} ponto(s); sem pontos vale a curva de papel",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        Switch(checked = config.useCalibration, onCheckedChange = { on -> save { it.copy(useCalibration = on) } })
+    }
+    if (checking == null) {
+        OutlinedButton(onClick = {
+            val start = PaperSettings.reading.value.nits.takeIf { it > 0f } ?: 10f
+            PaperSettings.setCalibrating(start)
+        }) { Text("Começar o teste") }
+    } else {
+        val n = checking ?: 10f
+        Text(
+            "Segure uma folha ao lado do celular, na mesma posição. Mexa até o quadro " +
+                "parecer tão claro quanto a folha (ignore a cor). Depois grave.",
+            style = MaterialTheme.typography.bodySmall
+        )
+        Box(Modifier.fillMaxWidth().height(96.dp).background(Color.White))
+        Text(
+            String.format(Locale.US, "Sensor %.0f lux · quadro ", rawLux.coerceAtLeast(0f)) + nits(n),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Slider(
+            value = log2(n).coerceIn(-1f, log2(PaperCurve.maxNits)),
+            onValueChange = { PaperSettings.setCalibrating(2.0.pow(it.toDouble()).toFloat()) },
+            valueRange = -1f..log2(PaperCurve.maxNits)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { PaperSettings.setCalibrating(n / 2.0.pow(0.1).toFloat()) }) { Text("−") }
+            OutlinedButton(onClick = { PaperSettings.setCalibrating(n * 2.0.pow(0.1).toFloat()) }) { Text("+") }
+            OutlinedButton(onClick = { PaperSettings.recordPoint(context, rawLux, n) }, enabled = rawLux >= 0f) {
+                Text("Gravar")
+            }
+            TextButton(onClick = { PaperSettings.setCalibrating(null) }) { Text("Sair") }
+        }
+    }
+    config.points.forEach { p ->
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            val r = PaperCalibration.impliedReflectance(p)
+            Text(
+                String.format(Locale.US, "%.0f lux → ", p.lux) + nits(p.nits) +
+                    (if (r.isFinite()) String.format(Locale.US, "  (papel %.0f%%)", r * 100f) else "  (escuro)"),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { PaperSettings.removePoint(context, p) }) { Text("apagar") }
+        }
+    }
+    if (config.points.isNotEmpty()) {
+        TextButton(onClick = { PaperSettings.clearPoints(context, config.film) }) {
+            Text("Apagar todos os pontos desta película")
         }
     }
 }

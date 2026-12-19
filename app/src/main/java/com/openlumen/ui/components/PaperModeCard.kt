@@ -11,6 +11,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,8 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.openlumen.paper.PaperConfig
+import com.openlumen.paper.PaperFilm
 import com.openlumen.paper.PaperPace
 import com.openlumen.paper.PaperSettings
+import com.openlumen.engine.PaperCurve
 import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.pow
@@ -61,10 +64,20 @@ fun PaperModeCard() {
             PaceRow(config.pace == PaperPace.CALM, "Calmo", "acerta ao acender; depois só mudança grande que dura 10 s") {
                 save { it.copy(pace = PaperPace.CALM) }
             }
-            PaceRow(config.pace == PaperPace.ONE_SHOT, "Só ao acender", "como o one-shot do Lineage") {
+            PaceRow(config.pace == PaperPace.ONE_SHOT, "Só ao acender", "como o one-shot do Lineage: lê 0,5 s ao acender, ajusta e congela") {
                 save { it.copy(pace = PaperPace.ONE_SHOT) }
             }
 
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Curva do Lineage", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "mesmo brilho que o automático do sistema (0 lux = 12 nits, 100 = 134); sem isso vale a curva de papel",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(checked = config.lineageCurve, onCheckedChange = { on -> save { it.copy(lineageCurve = on) } })
+            }
             val log2 = { x: Float -> (ln(x.toDouble()) / ln(2.0)).toFloat() }
             StepSlider(
                 label = { v -> "No escuro: " + nits(2.0.pow(v.toDouble()).toFloat()) },
@@ -110,12 +123,53 @@ fun PaperModeCard() {
                 )
             }
 
+            // ---- Colour: the warmest of room, low light and sun, in mired ----
+            Text("Cor da tela: vale a mais quente entre as fontes (em mired)", style = MaterialTheme.typography.labelLarge)
+            StepSlider(
+                label = { v -> if (v < 0.01f) "Pouca luz: sem aquecer" else String.format(Locale.US, "Pouca luz: aquece até %.0f K no escuro", PaperCurve.kelvinOf(PaperCurve.REF_MIRED + v * (PaperCurve.LOW_LIGHT_MAX_MIRED - PaperCurve.REF_MIRED)).toFloat()) },
+                value = config.lowLightWarm,
+                range = 0f..1f,
+                steps = 9
+            ) { v -> save { it.copy(lowLightWarm = v) } }
+            StepSlider(
+                label = { v -> if (v < 0.01f) "Curva solar: desligada" else String.format(Locale.US, "Curva solar: %.0f%% (usa a localização do Agendamento)", v * 100f) },
+                value = config.solarWarm,
+                range = 0f..1f,
+                steps = 9
+            ) { v -> save { it.copy(solarWarm = v) } }
+            Text("Valor do sensor de cor que é Kelvin", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                (-1..3).forEach { i ->
+                    TextButton(onClick = { save { it.copy(cctIndex = i) } }) {
+                        Text((if (i < 0) "auto" else "#$i") + (if (config.cctIndex == i) " ●" else ""))
+                    }
+                }
+            }
+
+            // ---- Adjust by light band ----
+            Text("Ajuste por faixa de luz (0 = como está)", style = MaterialTheme.typography.labelLarge)
+            BandSlider("Escuro (<3 lux)", config.bandDark) { v -> save { it.copy(bandDark = v) } }
+            BandSlider("Interno (~30 lux)", config.bandIndoor) { v -> save { it.copy(bandIndoor = v) } }
+            BandSlider("Claro (~600 lux)", config.bandBright) { v -> save { it.copy(bandBright = v) } }
+            BandSlider("Sol (>8000 lux)", config.bandSun) { v -> save { it.copy(bandSun = v) } }
+
+            // ---- Screen film ----
+            Text("Película na tela", style = MaterialTheme.typography.labelLarge)
+            PaceRow(config.film == PaperFilm.NONE, "Nenhuma", "sem correção") { save { it.copy(film = PaperFilm.NONE) } }
+            PaceRow(config.film == PaperFilm.MATTE, "Fosca", "sensor lê ~15% menos, tela +0,15 stop (valores iniciais)") {
+                save { it.copy(film = PaperFilm.MATTE) }
+            }
+            PaceRow(config.film == PaperFilm.GLOSSY, "Lisa / vidro temperado", "sensor lê ~5% menos, tela +0,05 stop (valores iniciais)") {
+                save { it.copy(film = PaperFilm.GLOSSY) }
+            }
+
             if (reading.lux >= 0f) {
                 Text(
                     String.format(Locale.US, "Ambiente %.0f lux · tela ", reading.lux) + nits(reading.nits) +
                         (if (reading.dim > 0f) String.format(Locale.US, " · matriz −%.0f%%", reading.dim * 100f) else "") +
+                        (if (reading.roomK > 0) " · branco ${reading.roomK} K" else "") +
                         (if (config.followRoomColor) {
-                            " · luz " + (if (reading.roomK > 0) "${reading.roomK} K" else "?") +
+                            " · sensor " + (if (reading.sensorK > 0) "${reading.sensorK} K" else "?") +
                                 (if (reading.cctRaw.isNotEmpty()) " (${reading.cctRaw})" else "")
                         } else ""),
                     style = MaterialTheme.typography.bodySmall
@@ -159,5 +213,16 @@ private fun StepSlider(
         onValueChangeFinished = { onDone(v) },
         valueRange = range,
         steps = steps
+    )
+}
+
+@Composable
+private fun BandSlider(name: String, value: Float, onDone: (Float) -> Unit) {
+    StepSlider(
+        label = { v -> name + ": " + (if (v >= 0f) "+" else "") + String.format(Locale.US, "%.2f", v) + " stop" },
+        value = value,
+        range = -2f..2f,
+        steps = 15,
+        onDone = onDone
     )
 }

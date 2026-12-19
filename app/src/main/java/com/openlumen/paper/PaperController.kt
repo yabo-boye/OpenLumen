@@ -39,6 +39,8 @@ import kotlin.math.sign
 internal class PaperController(
     private val context: Context,
     private val scope: CoroutineScope,
+    /** Sun height in degrees for the saved location, or null if none. */
+    private val sunElevation: () -> Float? = { null },
     private val onLookChanged: suspend () -> Unit
 ) {
     @Volatile var dim: Float = 0f
@@ -87,19 +89,24 @@ internal class PaperController(
             writtenNits = null
             goalNits = null
             roomK = 0
+            warmK = 0
             setDim(0f)
             onLookChanged()
             PaperSettings.publish(PaperReading())
         } else if (next.enabled && next != was) {
             PaperLog.write(context, "correction", medianLux, shownNits ?: -1f, roomK, cctRaw, next)
-            if (next.offsetStops != was.offsetStops || next.floorNits != was.floorNits || next.pace != was.pace) {
+            if (next.offsetStops != was.offsetStops || next.floorNits != was.floorNits ||
+                next.pace != was.pace || next.lineageCurve != was.lineageCurve || next.bands.contentEquals(was.bands).not() || next.film != was.film
+            ) {
                 // Moved by hand: the user is looking, follow at once.
                 goalNits = null
                 oneShotDone = false
             }
-            if (next.followRoomColor != was.followRoomColor) {
+            if (next.followRoomColor != was.followRoomColor || next.cctIndex != was.cctIndex) {
+                cctSamples.clear()
                 updateColorSensor()
                 if (!next.followRoomColor) roomK = 0
+                warmCheckAt = 0L
             }
             onLookChanged()
         }
@@ -108,7 +115,7 @@ internal class PaperController(
     fun onLux(lux: Float) {
         if (!lux.isFinite() || lux < 0f) return
         silentTicks = 0
-        samples.addLast(lux)
+        samples.addLast(lux * config.film.sensorFactor)
         while (samples.size > 3) samples.removeFirst()
         medianLux = samples.sorted()[samples.size / 2]
     }
@@ -173,7 +180,8 @@ internal class PaperController(
             medianLux = 0f
         }
         val lux = medianLux
-        val asked = PaperCurve.paperNits(lux, config.offsetStops, config.floorNits)
+        val post = PaperCurve.bandStops(lux, config.bands) + config.film.screenStops
+        val asked = PaperCurve.paperNits(lux, config.offsetStops, config.floorNits, post, config.lineageCurve)
         val shown = shownNits ?: asked.also { shownNits = it }
         val sinceWake = (now - wakeAt) / 1e9f
 
@@ -185,13 +193,14 @@ internal class PaperController(
                 calmReadjust = false
             }
             waking && config.pace != PaperPace.CONTINUOUS -> {
-                // Read the room for half a second, then decide once: darker
-                // at once, brighter only if the room asks for twice as much.
+                // Read the room for half a second, then decide once. One-shot
+                // (like Lineage's) always takes what the room asks, then holds;
+                // calm only goes darker at once, or brighter by 2x or more.
                 if (sinceWake >= WAKE_READ_S) {
                     waking = false
                     oneShotDone = true
                     val d = PaperCurve.stops(asked, shown)
-                    if (d < 0f || d >= 1f) goalNits = asked
+                    if (config.pace == PaperPace.ONE_SHOT || d < 0f || d >= 1f) goalNits = asked
                     calmReadjust = false
                 }
             }
@@ -269,12 +278,41 @@ internal class PaperController(
         ) {
             write(next)
         }
+        refreshWarmth(now)
         PaperSettings.publish(
-            PaperReading(lux = lux, nits = next, dim = dim, roomK = roomK, cctRaw = cctRaw)
+            PaperReading(lux = lux, nits = next, dim = dim, roomK = warmK, cctRaw = cctRaw, sensorK = roomK)
         )
         if (now - lastLogAt >= LOG_EVERY_NS) {
             lastLogAt = now
             PaperLog.write(context, "sample", lux, next, roomK, cctRaw, config)
+        }
+    }
+
+    /** The warmest of the room, the low light and the sun, as kelvin; 0 = none. */
+    @Volatile var warmK: Int = 0
+        private set
+    private var warmCheckAt = 0L
+
+    /**
+     * Colour sources are compared in mired, so the blend is even. Checked
+     * five times a second; the look is redone only past a few mired, which is
+     * too little to see, so the colour glides rather than steps.
+     */
+    private suspend fun refreshWarmth(now: Long) {
+        if (now - warmCheckAt < 200_000_000L) return
+        warmCheckAt = now
+        val lux = medianLux.coerceAtLeast(0f)
+        val room = if (config.followRoomColor && roomK > 0) PaperCurve.mired(roomK) else 0f
+        val low = PaperCurve.lowLightMired(lux, config.lowLightWarm)
+        val sun = if (config.solarWarm > 0f) {
+            sunElevation()?.let { PaperCurve.solarMired(it, config.solarWarm) } ?: 0f
+        } else 0f
+        val k = PaperCurve.warmestKelvin(room, low, sun)
+        val oldM = if (warmK > 0) PaperCurve.mired(warmK) else 0f
+        val newM = if (k > 0) PaperCurve.mired(k) else 0f
+        if (abs(newM - oldM) >= WARM_STEP_MIRED || (k == 0) != (warmK == 0)) {
+            warmK = k
+            onLookChanged()
         }
     }
 
@@ -320,17 +358,16 @@ internal class PaperController(
     private val cctListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
             val v = event.values
-            cctRaw = v.take(4).joinToString(" ") { String.format(Locale.US, "%.0f", it) }
-            val k = pickKelvin(v) ?: return
+            cctRaw = v.take(8).withIndex().joinToString(" ") { (i, x) -> "$i=" + String.format(Locale.US, "%.0f", x) }
+            val k = pickKelvin(v, config.cctIndex) ?: return
             // In the dark the colour reading means nothing; keep the last.
             if (medianLux in 0f..MIN_LUX_FOR_COLOR) return
             cctSamples.addLast(k)
             while (cctSamples.size > 7) cctSamples.removeFirst()
             val median = cctSamples.sorted()[cctSamples.size / 2]
-            if (abs(median - roomK) >= 150) {
-                roomK = median
-                scope.launch { onLookChanged() }
-            }
+            // Mired steps, not kelvin: 6 mired is invisible at any temperature.
+            val dM = abs(PaperCurve.mired(median) - (if (roomK > 0) PaperCurve.mired(roomK) else 0f))
+            if (dM >= WARM_STEP_MIRED) roomK = median
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -391,14 +428,16 @@ internal class PaperController(
         /** Smallest change written while gliding (1.4 percent). */
         const val WRITE_STEP_STOPS = 0.02f
         const val MIN_LUX_FOR_COLOR = 5f
+        const val WARM_STEP_MIRED = 6f
 
         /**
          * The S20 FE's cct sensor layout is not documented: take the first
          * value after the first that looks like a colour temperature, else
          * the first. Shown raw on the card so it can be checked.
          */
-        fun pickKelvin(v: FloatArray): Int? {
+        fun pickKelvin(v: FloatArray, index: Int = -1): Int? {
             fun ok(x: Float) = x.isFinite() && x in 1500f..12000f
+            if (index >= 0) return v.getOrNull(index)?.takeIf { ok(it) }?.toInt()
             for (i in 1 until v.size) if (ok(v[i])) return v[i].toInt()
             return v.firstOrNull()?.takeIf { ok(it) }?.toInt()
         }

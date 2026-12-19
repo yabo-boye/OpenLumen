@@ -1,8 +1,12 @@
 package com.openlumen.engine
 
 import kotlin.math.PI
+import kotlin.math.asin
+import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.sin
 
 /**
  * Paper mode (fork): the screen's white aims at the luminance a sheet of white
@@ -41,12 +45,133 @@ object PaperCurve {
     val minNits: Float get() = HW_FLOOR_NITS
     val maxNits: Float get() = R8Q_NITS.last()
 
-    fun paperNits(lux: Float, offsetStops: Float, floorNits: Float = DEFAULT_FLOOR_NITS): Float {
+    /**
+     * [postStops] is applied after the floor, so it also moves the dark-room
+     * level: the per-band adjustments and the screen film's compensation.
+     */
+    fun paperNits(
+        lux: Float,
+        offsetStops: Float,
+        floorNits: Float = DEFAULT_FLOOR_NITS,
+        postStops: Float = 0f,
+        lineageCurve: Boolean = false
+    ): Float {
         val l = if (lux.isFinite() && lux > 0f) lux else 0f
+        if (lineageCurve) {
+            val base = lineageNits(l) * 2.0.pow(offsetStops.toDouble()).toFloat()
+            return (base.coerceAtLeast(floorNits.coerceAtLeast(0.05f)) *
+                2.0.pow(postStops.toDouble()).toFloat()).coerceIn(0.05f, maxNits)
+        }
         // v2: the offset moves the lit-room side only; the dark-room floor has
         // a slider of its own, so the two can be set apart.
         val paper = PAPER_REFLECTANCE * l / PI.toFloat() * 2.0.pow(offsetStops.toDouble()).toFloat()
-        return paper.coerceAtLeast(floorNits.coerceAtLeast(0.05f)).coerceIn(0.05f, maxNits)
+        val base = paper.coerceAtLeast(floorNits.coerceAtLeast(0.05f))
+        return (base * 2.0.pow(postStops.toDouble()).toFloat()).coerceIn(0.05f, maxNits)
+    }
+
+    /**
+     * LineageOS's own automatic-brightness curve on the S20 FE (lux -> nits),
+     * for the one-shot option: the same brightness the system would pick.
+     */
+    private val LINEAGE_LUX = floatArrayOf(0f, 1f, 2f, 5f, 10f, 20f, 100f, 1000f, 2000f)
+    private val LINEAGE_NITS = floatArrayOf(12f, 17f, 25f, 40f, 62f, 108f, 134f, 249f, 420f)
+
+    fun lineageNits(lux: Float): Float {
+        if (lux >= LINEAGE_LUX.last()) return LINEAGE_NITS.last()
+        for (i in 1 until LINEAGE_LUX.size) {
+            if (lux <= LINEAGE_LUX[i]) {
+                val t = (lux - LINEAGE_LUX[i - 1]) / (LINEAGE_LUX[i] - LINEAGE_LUX[i - 1])
+                return LINEAGE_NITS[i - 1] + t * (LINEAGE_NITS[i] - LINEAGE_NITS[i - 1])
+            }
+        }
+        return LINEAGE_NITS.last()
+    }
+
+    // ---- Manual adjustment by light band (all 0 = no change) ----
+
+    /** Centres of the four bands, in lux: dark room, indoors, bright, sun. */
+    val BAND_LUX: FloatArray = floatArrayOf(0.5f, 30f, 600f, 8000f)
+
+    /**
+     * Stops to add at [lux]: the four band settings, blended in log-lux so the
+     * brightness never steps when the light crosses a band edge.
+     */
+    fun bandStops(lux: Float, bands: FloatArray): Float {
+        if (bands.size < 4) return 0f
+        val x = log10(lux.coerceAtLeast(BAND_LUX[0]).toDouble())
+        val c = DoubleArray(4) { log10(BAND_LUX[it].toDouble()) }
+        if (x <= c[0]) return bands[0]
+        for (i in 1 until 4) {
+            if (x <= c[i]) {
+                val t = ((x - c[i - 1]) / (c[i] - c[i - 1])).toFloat()
+                return bands[i - 1] + t * (bands[i] - bands[i - 1])
+            }
+        }
+        return bands[3]
+    }
+
+    // ---- Colour in mired (1,000,000 / kelvin): even steps look even ----
+
+    fun mired(kelvin: Int): Float = 1_000_000f / kelvin.coerceAtLeast(500)
+
+    fun kelvinOf(mired: Float): Int = (1_000_000f / mired.coerceAtLeast(50f)).toInt()
+
+    /**
+     * Warmer white the less light there is: 0 at [LOW_LIGHT_END_LUX] and
+     * above, the full [strength] at [LOW_LIGHT_START_LUX] and below.
+     * Returned as mired to compare with the other sources; 0 means none.
+     */
+    fun lowLightMired(lux: Float, strength: Float): Float {
+        if (strength <= 0f) return 0f
+        val l = lux.coerceAtLeast(LOW_LIGHT_START_LUX)
+        val f = ((log10(LOW_LIGHT_END_LUX.toDouble()) - log10(l.toDouble())) /
+            (log10(LOW_LIGHT_END_LUX.toDouble()) - log10(LOW_LIGHT_START_LUX.toDouble()))).toFloat()
+            .coerceIn(0f, 1f)
+        return REF_MIRED + f * strength.coerceIn(0f, 1f) * (LOW_LIGHT_MAX_MIRED - REF_MIRED)
+    }
+
+    /**
+     * Continuous warmth from the sun's height: none above [SOLAR_DAY_DEG],
+     * easing to golden-hour amber at the horizon and to the deep end by
+     * [SOLAR_NIGHT_DEG]. [strength] scales the whole curve. 0 = none.
+     */
+    fun solarMired(elevationDeg: Float, strength: Float): Float {
+        if (strength <= 0f) return 0f
+        val up = ((SOLAR_DAY_DEG - elevationDeg) / (SOLAR_DAY_DEG - SOLAR_NIGHT_DEG)).coerceIn(0f, 1f)
+        val eased = up * up * (3f - 2f * up) // smoothstep
+        return REF_MIRED + eased * strength.coerceIn(0f, 1f) * (SOLAR_MAX_MIRED - REF_MIRED)
+    }
+
+    /** Warmest of the sources (largest mired), as kelvin; 0 if none is set. */
+    fun warmestKelvin(vararg mireds: Float): Int {
+        val m = mireds.maxOrNull() ?: 0f
+        return if (m <= 0f) 0 else kelvinOf(m)
+    }
+
+    const val REF_MIRED = 250f          // 4000 K, where the scales start
+    const val LOW_LIGHT_START_LUX = 1f
+    const val LOW_LIGHT_END_LUX = 100f
+    const val LOW_LIGHT_MAX_MIRED = 556f // 1800 K
+    const val SOLAR_DAY_DEG = 20f
+    const val SOLAR_NIGHT_DEG = -12f
+    const val SOLAR_MAX_MIRED = 500f     // 2000 K
+
+    /** Sun elevation in degrees (NOAA low-precision formulas, ~0.1 deg). */
+    fun sunElevationDeg(latDeg: Double, lonDeg: Double, epochMs: Long): Float {
+        val jd = epochMs / 86_400_000.0 + 2440587.5
+        val n = jd - 2451545.0
+        val l = Math.toRadians((280.460 + 0.9856474 * n) % 360.0)
+        val g = Math.toRadians((357.528 + 0.9856003 * n) % 360.0)
+        val lambda = l + Math.toRadians(1.915) * sin(g) + Math.toRadians(0.020) * sin(2 * g)
+        val eps = Math.toRadians(23.439 - 0.0000004 * n)
+        val decl = asin(sin(eps) * sin(lambda))
+        val ra = kotlin.math.atan2(cos(eps) * sin(lambda), cos(lambda))
+        val gmst = (18.697374558 + 24.06570982441908 * n) % 24.0
+        val lst = Math.toRadians(((gmst * 15.0 + lonDeg) % 360.0 + 360.0) % 360.0)
+        val ha = lst - ra
+        val lat = Math.toRadians(latDeg)
+        val sinEl = sin(lat) * sin(decl) + cos(lat) * cos(decl) * cos(ha)
+        return Math.toDegrees(asin(sinEl.coerceIn(-1.0, 1.0))).toFloat()
     }
 
     /**

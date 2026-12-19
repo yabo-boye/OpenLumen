@@ -68,7 +68,11 @@ class BootReceiver : BroadcastReceiver() {
                 }
 
                 val enabled = withTimeoutOrNull(8_000L) { prefs.flow.first().enabled } ?: false
-                if (!enabled) {
+                // Fork: paper mode alone is reason enough to start the service,
+                // so the brightness and white come back without opening the app.
+                com.openlumen.paper.PaperSettings.init(context)
+                val paperOn = com.openlumen.paper.PaperSettings.config.value.enabled
+                if (!enabled && !paperOn) {
                     Log.d(tag, "Filter disabled at last shutdown; not starting service")
                     return@launch
                 }

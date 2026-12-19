@@ -258,6 +258,17 @@ class LumenService : LifecycleService() {
         paper = com.openlumen.paper.PaperController(
             context = this,
             scope = lifecycleScope,
+            sunElevation = {
+                latestPrefs.get()?.schedule?.let { sc ->
+                    val la = sc.latitude
+                    val lo = sc.longitude
+                    if (isValidSolarLocation(la, lo)) {
+                        com.openlumen.engine.PaperCurve.sunElevationDeg(la!!, lo!!, System.currentTimeMillis())
+                    } else {
+                        null
+                    }
+                }
+            },
             onLookChanged = {
                 latestPrefs.get()?.let { p ->
                     if (p.enabled) applyIfShouldBeActive(p)
@@ -855,7 +866,7 @@ class LumenService : LifecycleService() {
             com.openlumen.paper.PaperController.colorFor(
                 paper.tint,
                 paper.yellow,
-                if (paper.followRoomColor) paper.roomK else 0,
+                paper.warmK,
                 com.openlumen.engine.Kelvin.fromRgb(baseMatrix.r, baseMatrix.g, baseMatrix.b)
             ).takeIf { c -> c.any { kotlin.math.abs(it - 1f) > 0.002f } }
         } else {

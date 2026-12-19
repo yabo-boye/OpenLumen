@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- PowerManagerService dims for min(duration, timeout * ratio) before
+         sleep. Both 0: the screen goes straight from its brightness to off. -->
+    <integer name="config_maximumScreenDimDuration">0</integer>
+    <fraction name="config_maximumScreenDimRatio">0%</fraction>
+</resources>

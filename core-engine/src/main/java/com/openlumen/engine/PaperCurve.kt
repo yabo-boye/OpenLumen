@@ -143,6 +143,44 @@ object PaperCurve {
         return REF_MIRED + eased * strength.coerceIn(0f, 1f) * (SOLAR_MAX_MIRED - REF_MIRED)
     }
 
+    /**
+     * How far the sun is towards night, 0 (high sun, from [SUN_DAY_DEG] up)
+     * to 1 (dark, from [SUN_NIGHT_DEG] down), eased so it moves most around
+     * sunset, like daylight itself.
+     */
+    fun sunNightFraction(elevationDeg: Float): Float {
+        val up = ((SUN_DAY_DEG - elevationDeg) / (SUN_DAY_DEG - SUN_NIGHT_DEG)).coerceIn(0f, 1f)
+        return up * up * (3f - 2f * up)
+    }
+
+    /**
+     * The white the sun asks for, in kelvin: the day white at high sun, the
+     * night preset's white once dark, in even mired steps between. [strength]
+     * 0..1 is how far towards the night white it goes.
+     */
+    fun solarKelvin(sunNight: Float, dayK: Int, nightK: Int, strength: Float): Int {
+        val d = mired(dayK)
+        val n = mired(nightK)
+        return kelvinOf(d + sunNight.coerceIn(0f, 1f) * strength.coerceIn(0f, 1f) * (n - d))
+    }
+
+    /**
+     * Multipliers that take a white at [presetK] to one at [targetK], warmer
+     * or cooler (the largest channel stays 1).
+     */
+    fun whiteShift(presetK: Int, targetK: Int): FloatArray {
+        if (targetK <= 0 || presetK <= 0 || targetK == presetK) return floatArrayOf(1f, 1f, 1f)
+        val a = Kelvin.toRgb(targetK)
+        val p = Kelvin.toRgb(presetK)
+        fun ratio(x: Float, y: Float) = if (y <= 0.001f) 1f else (x / y).coerceIn(0f, 8f)
+        val out = floatArrayOf(ratio(a.r, p.r), ratio(a.g, p.g), ratio(a.b, p.b))
+        val m = out.maxOrNull()?.takeIf { it > 0f } ?: 1f
+        return floatArrayOf(out[0] / m, out[1] / m, out[2] / m)
+    }
+
+    const val SUN_DAY_DEG = 25f
+    const val SUN_NIGHT_DEG = -6f
+
     /** Warmest of the sources (largest mired), as kelvin; 0 if none is set. */
     fun warmestKelvin(vararg mireds: Float): Int {
         val m = mireds.maxOrNull() ?: 0f

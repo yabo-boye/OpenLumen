@@ -217,7 +217,7 @@ fun PaperModeCard() {
                 steps = 9
             ) { v -> save { it.copy(lowLightWarm = v) } }
             StepSlider(
-                label = { v -> if (v < 0.01f) "Curva solar: desligada" else String.format(Locale.US, "Curva solar: %.0f%% (usa a localização do Agendamento)", v * 100f) },
+                label = { v -> if (v < 0.01f) "Curva solar: desligada" else String.format(Locale.US, "Curva solar: %.0f%% — branco do dia com o sol alto, indo para o branco da noite conforme ele desce (mais quente e mais fria; usa a localização do Agendamento)", v * 100f) },
                 value = config.solarWarm,
                 range = 0f..1f,
                 steps = 9

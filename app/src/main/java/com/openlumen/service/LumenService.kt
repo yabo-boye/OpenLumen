@@ -927,13 +927,28 @@ class LumenService : LifecycleService() {
         }.let { m -> if (paperDim > 0f) m.levelsRelativeToDim(paperDim) else m }
         val paperLevelsOn = paperLevelsWanted && (baseMatrix.hasLevels || p.contrast != 1f)
         // Fork: paper mode's own white (tint, cream, room warmth) on top.
+        val presetK = com.openlumen.engine.Kelvin.fromRgb(baseMatrix.r, baseMatrix.g, baseMatrix.b)
+        // Fork: the solar curve sets the white from the sun, between the day
+        // white and the night preset's, continuously across sunset (the
+        // shift is relative to whatever the schedule shows). Bedtime's own
+        // preset (red) is left alone.
+        val sunNight = paper.sunNight
+        val solarK = if (paper.active && sunNight >= 0f && phase != FilterPhase.BEDTIME) {
+            val nightM = phaseMatrix(p, FilterPhase.NIGHT, now)
+            val nightK = com.openlumen.engine.Kelvin.fromRgb(nightM.r, nightM.g, nightM.b)
+            val dayK = if (p.schedule.dayFilter) p.schedule.dayKelvin else 6500
+            com.openlumen.engine.PaperCurve.solarKelvin(
+                sunNight, dayK, nightK, com.openlumen.paper.PaperSettings.config.value.solarWarm
+            )
+        } else 0
         val paperColor = if (paper.active) {
             com.openlumen.paper.PaperController.colorFor(
                 paper.tint,
                 paper.yellow,
                 paper.warmK,
-                com.openlumen.engine.Kelvin.fromRgb(baseMatrix.r, baseMatrix.g, baseMatrix.b),
-                paper.stock
+                presetK,
+                paper.stock,
+                solarK
             ).takeIf { c -> c.any { kotlin.math.abs(it - 1f) > 0.002f } }
         } else {
             null

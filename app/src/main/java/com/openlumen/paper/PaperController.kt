@@ -113,6 +113,7 @@ internal class PaperController(
             if (next.lowLightWarm != was.lowLightWarm || next.solarWarm != was.solarWarm) {
                 // Moved by hand: show the new colour at once, not over a minute.
                 glideColor = false
+                sunNightShown = -1f
                 warmCheckAt = 0L
             }
             if (next.followRoomColor != was.followRoomColor || next.cctIndex != was.cctIndex) {
@@ -166,6 +167,7 @@ internal class PaperController(
         screenOn = true
         // Keep gliding from where the colour was; the time off does not count.
         lastWarmAt = 0L
+        lastSunAt = 0L
         if (config.enabled) {
             startWake()
             startTicker()
@@ -400,10 +402,11 @@ internal class PaperController(
         val lux = medianLux.coerceAtLeast(0f)
         val room = if (config.followRoomColor && roomK > 0) PaperCurve.mired(roomK) else 0f
         val low = PaperCurve.lowLightMired(lux, config.lowLightWarm)
-        val sun = if (config.solarWarm > 0f) {
-            sunElevation()?.let { PaperCurve.solarMired(it, config.solarWarm) } ?: 0f
-        } else 0f
-        val k = PaperCurve.warmestKelvin(room, low, sun)
+        // The sun is handled apart (see [sunNight]): it may make the white
+        // cooler as well as warmer, and it must stay continuous when the
+        // schedule swaps the day white for the night preset at sunset.
+        refreshSun(now)
+        val k = PaperCurve.warmestKelvin(room, low)
         // Glide in mired with the eye's own pace: chromatic adaptation takes
         // tens of seconds (about 90% in a minute), so a colour that moves
         // faster than that is seen as the screen changing colour, a lamp,
@@ -419,6 +422,34 @@ internal class PaperController(
         val oldM = if (warmK > 0) PaperCurve.mired(warmK) else PaperCurve.REF_MIRED
         if (abs(warmMired - oldM) >= COLOR_STEP_MIRED || (nextK == 0) != (warmK == 0)) {
             warmK = nextK
+            onLookChanged()
+        }
+    }
+
+    /**
+     * The sun's way to night, 0 (high sun) .. 1 (dark), gliding at the eye's
+     * pace, or -1 when the solar curve is off or there is no location. The
+     * service turns it into a white between the day and night ones.
+     */
+    @Volatile var sunNight: Float = -1f
+        private set
+    private var sunNightShown = -1f
+    private var lastSunAt = 0L
+
+    private suspend fun refreshSun(now: Long) {
+        val elev = if (config.solarWarm > 0f) sunElevation() else null
+        if (elev == null) {
+            lastSunAt = 0L
+            if (sunNight >= 0f) { sunNight = -1f; sunNightShown = -1f; onLookChanged() }
+            return
+        }
+        val target = PaperCurve.sunNightFraction(elev)
+        val dtS = if (lastSunAt == 0L) 0f else (now - lastSunAt) / 1e9f
+        lastSunAt = now
+        sunNightShown = if (sunNightShown < 0f) target
+        else sunNightShown + (target - sunNightShown) * (1f - exp(-dtS / COLOR_TAU_S))
+        if (sunNight < 0f || abs(sunNightShown - sunNight) >= 0.005f) {
+            sunNight = sunNightShown
             onLookChanged()
         }
     }
@@ -577,10 +608,18 @@ internal class PaperController(
             yellow: Float,
             roomK: Int,
             presetK: Int,
-            stock: PaperStock = PaperStock.NONE
+            stock: PaperStock = PaperStock.NONE,
+            solarK: Int = 0
         ): FloatArray {
             val p = PaperCurve.paperColor(tint, yellow)
-            val w = PaperCurve.ambientWarmth(presetK, roomK)
+            val w = if (solarK > 0) {
+                // The sun sets the white, cooler or warmer than the preset;
+                // low light or the room can still only make it warmer.
+                val m = maxOf(PaperCurve.mired(solarK), if (roomK > 0) PaperCurve.mired(roomK) else 0f)
+                PaperCurve.whiteShift(presetK, PaperCurve.kelvinOf(m))
+            } else {
+                PaperCurve.ambientWarmth(presetK, roomK)
+            }
             val s = stock.rgb
             val out = floatArrayOf(p[0] * w[0] * s[0], p[1] * w[1] * s[1], p[2] * w[2] * s[2])
             val m = out.maxOrNull()?.takeIf { it > 0f } ?: 1f

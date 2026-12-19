@@ -1,0 +1,6 @@
+id=papel_nodim
+name=Papel: sem escurecer antes de apagar
+version=1
+versionCode=1
+author=fork OpenLumen (Papel)
+description=Overlay estático do framework: config_maximumScreenDimDuration=0 e config_maximumScreenDimRatio=0%. A tela apaga direto, sem a fase escurecida. Para desfazer: desativar o módulo no Magisk e reiniciar.

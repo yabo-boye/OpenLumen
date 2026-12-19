@@ -36,6 +36,7 @@ import com.openlumen.paper.PaperPace
 import com.openlumen.paper.PaperSettings
 import com.openlumen.engine.PaperCalibration
 import com.openlumen.engine.PaperCurve
+import com.openlumen.engine.PaperLearning
 import com.openlumen.engine.PaperStock
 import java.util.Locale
 import kotlin.math.ln
@@ -66,7 +67,7 @@ fun PaperModeCard() {
             if (!config.enabled) return@Column
 
             Text("Ritmo", style = MaterialTheme.typography.labelLarge)
-            PaceRow(config.pace == PaperPace.CONTINUOUS, "Contínuo", "segue a luz junto com o ambiente, em ~0,3 s, como papel") {
+            PaceRow(config.pace == PaperPace.CONTINUOUS, "Contínuo", "segue mudanças que duram (0,5 s; saltos grandes 1–1,5 s, para ignorar mão e inclinação)") {
                 save { it.copy(pace = PaperPace.CONTINUOUS) }
             }
             PaceRow(config.pace == PaperPace.CALM, "Calmo", "acerta ao acender; depois só mudança grande que dura 10 s") {
@@ -74,6 +75,35 @@ fun PaperModeCard() {
             }
             PaceRow(config.pace == PaperPace.ONE_SHOT, "Só ao acender", "como o one-shot do Lineage: lê 0,5 s ao acender, ajusta e congela") {
                 save { it.copy(pace = PaperPace.ONE_SHOT) }
+            }
+
+            // ---- Learning: corrections in this room ----
+            Text("Aqui, agora", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "Cada toque muda 1/3 de stop neste ambiente e fica aprendido para luzes parecidas " +
+                    "(não mexe no resto da curva).",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(
+                    onClick = { PaperSettings.nudge(context, reading.rawLux, -PaperLearning.STEP_STOPS) },
+                    enabled = reading.rawLux >= 0f
+                ) { Text("Mais escuro") }
+                OutlinedButton(
+                    onClick = { PaperSettings.nudge(context, reading.rawLux, PaperLearning.STEP_STOPS) },
+                    enabled = reading.rawLux >= 0f
+                ) { Text("Mais claro") }
+            }
+            if (config.learnPoints.isNotEmpty()) {
+                Text(
+                    "Aprendido (película atual): " + config.learnPoints.joinToString("  ·  ") {
+                        String.format(Locale.US, "%.0f lux %+.2f", it.lux, PaperLearning.stopsAt(it.lux, config.learnPoints))
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+                TextButton(onClick = { PaperSettings.forgetLearned(context, config.film) }) {
+                    Text("Esquecer o aprendido")
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -149,11 +179,13 @@ fun PaperModeCard() {
             }
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "Nunca mais fria que a luz do ambiente",
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(Modifier.weight(1f)) {
+                    Text("Nunca mais fria que a luz do ambiente", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "experimental: o sensor de cor do S20 não entrega Kelvin (só canais crus), então hoje não muda nada",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 Switch(
                     checked = config.followRoomColor,
                     onCheckedChange = { on -> save { it.copy(followRoomColor = on) } }

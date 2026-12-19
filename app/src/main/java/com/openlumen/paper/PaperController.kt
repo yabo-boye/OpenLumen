@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import android.util.Log
 import com.openlumen.engine.PaperCalibration
 import com.openlumen.engine.PaperCurve
+import com.openlumen.engine.PaperLearning
 import com.openlumen.engine.PaperStock
 import com.openlumen.engine.Su
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +94,8 @@ internal class PaperController(
             goalNits = null
             roomK = 0
             warmK = 0
+            warmMired = 0f
+            glideColor = false
             setDim(0f)
             onLookChanged()
             PaperSettings.publish(PaperReading())
@@ -101,11 +104,16 @@ internal class PaperController(
             if (next.offsetStops != was.offsetStops || next.floorNits != was.floorNits ||
                 next.pace != was.pace || next.lineageCurve != was.lineageCurve || next.bands.contentEquals(was.bands).not() || next.film != was.film ||
                 next.stock != was.stock || next.calibration != was.calibration ||
-                next.useCalibration != was.useCalibration
+                next.useCalibration != was.useCalibration || next.learned != was.learned
             ) {
                 // Moved by hand: the user is looking, follow at once.
                 goalNits = null
                 oneShotDone = false
+            }
+            if (next.lowLightWarm != was.lowLightWarm || next.solarWarm != was.solarWarm) {
+                // Moved by hand: show the new colour at once, not over a minute.
+                glideColor = false
+                warmCheckAt = 0L
             }
             if (next.followRoomColor != was.followRoomColor || next.cctIndex != was.cctIndex) {
                 cctSamples.clear()
@@ -123,7 +131,7 @@ internal class PaperController(
         // Raw: the film factor is applied in step(), and not at all when the
         // sheet test for this film already saw the room through the film.
         samples.addLast(lux)
-        while (samples.size > 3) samples.removeFirst()
+        while (samples.size > LUX_MEDIAN) samples.removeFirst()
         medianLux = samples.sorted()[samples.size / 2]
     }
 
@@ -156,6 +164,8 @@ internal class PaperController(
 
     fun screenOn() {
         screenOn = true
+        // Keep gliding from where the colour was; the time off does not count.
+        lastWarmAt = 0L
         if (config.enabled) {
             startWake()
             startTicker()
@@ -230,14 +240,21 @@ internal class PaperController(
         val (asked, source) = when {
             checking != null -> checking to "teste da folha"
             calibrated -> {
-                val base = PaperCalibration.nits(lux, config.points) ?: config.floorNits
-                (base * 2.0.pow((config.offsetStops + bands).toDouble()).toFloat())
-                    .coerceIn(0.05f, PaperCurve.maxNits) to "folha"
+                var base = PaperCalibration.nits(lux, config.points) ?: config.floorNits
+                // Without a sheet-test point in the dark, the dark-room slider
+                // still holds the floor (the curve would follow paper down to ~0).
+                if (config.points.none { it.lux <= DARK_POINT_LUX }) base = base.coerceAtLeast(config.floorNits)
+                val learn = PaperLearning.stopsAt(rawLux, config.learnPoints)
+                (base * 2.0.pow((config.offsetStops + bands + learn).toDouble()).toFloat())
+                    .coerceIn(0.05f, PaperCurve.maxNits) to (if (config.learnPoints.isEmpty()) "folha" else "folha + aprendido")
             }
-            else -> PaperCurve.paperNits(
-                lux, config.offsetStops, config.floorNits, bands + config.film.screenStops,
-                config.lineageCurve, config.stock.reflectance
-            ) to (if (config.lineageCurve) "Lineage" else "papel")
+            else -> {
+                val learn = PaperLearning.stopsAt(rawLux, config.learnPoints)
+                PaperCurve.paperNits(
+                    lux, config.offsetStops, config.floorNits, bands + config.film.screenStops + learn,
+                    config.lineageCurve, config.stock.reflectance
+                ) to ((if (config.lineageCurve) "Lineage" else "papel") + (if (config.learnPoints.isEmpty()) "" else " + aprendido"))
+            }
         }
         val shown = shownNits ?: asked.also { shownNits = it }
         val sinceWake = (now - wakeAt) / 1e9f
@@ -292,7 +309,20 @@ internal class PaperController(
                 // A sudden fall to near darkness is usually a hand or a
                 // pocket over the sensor: hold the brightness a while longer.
                 val occluded = d < 0f && lux <= OCCLUDED_LUX && goal > config.floorNits * 1.5f
-                val hold = if (d > 0f) RISE_HOLD_S else if (occluded) OCCLUDED_HOLD_S else FALL_HOLD_S
+                // The sensor sits beside the camera: a hand, the body or a
+                // tilt changes what it sees while the room stays the same,
+                // and the paper beside the phone would not change. A change
+                // only counts once it holds; the bigger the jump, the longer,
+                // since big jumps that vanish are hands and tilts. A real
+                // lamp switched on or off holds and is followed.
+                val big = abs(d) >= BIG_STOPS
+                val hold = when {
+                    occluded -> OCCLUDED_HOLD_S
+                    big && d < 0f -> BIG_FALL_HOLD_S
+                    big -> BIG_RISE_HOLD_S
+                    d > 0f -> RISE_HOLD_S
+                    else -> FALL_HOLD_S
+                }
                 val dir = sign(d)
                 if (abs(d) >= CHANGE_STOPS) {
                     if (dir != candidateDir) {
@@ -374,13 +404,29 @@ internal class PaperController(
             sunElevation()?.let { PaperCurve.solarMired(it, config.solarWarm) } ?: 0f
         } else 0f
         val k = PaperCurve.warmestKelvin(room, low, sun)
-        val oldM = if (warmK > 0) PaperCurve.mired(warmK) else 0f
-        val newM = if (k > 0) PaperCurve.mired(k) else 0f
-        if (abs(newM - oldM) >= WARM_STEP_MIRED || (k == 0) != (warmK == 0)) {
-            warmK = k
+        // Glide in mired with the eye's own pace: chromatic adaptation takes
+        // tens of seconds (about 90% in a minute), so a colour that moves
+        // faster than that is seen as the screen changing colour, a lamp,
+        // rather than as the room. No warmth glides back to the 4000 K start
+        // of the scales, where it has no effect on a warmer preset.
+        val target = if (k > 0) PaperCurve.mired(k) else PaperCurve.REF_MIRED
+        val dtS = if (lastWarmAt == 0L) 0f else (now - lastWarmAt) / 1e9f
+        lastWarmAt = now
+        warmMired = if (warmMired <= 0f || !glideColor) target
+        else warmMired + (target - warmMired) * (1f - exp(-dtS / COLOR_TAU_S))
+        glideColor = true
+        val nextK = if (k == 0 && warmMired <= PaperCurve.REF_MIRED + 1f) 0 else PaperCurve.kelvinOf(warmMired)
+        val oldM = if (warmK > 0) PaperCurve.mired(warmK) else PaperCurve.REF_MIRED
+        if (abs(warmMired - oldM) >= COLOR_STEP_MIRED || (nextK == 0) != (warmK == 0)) {
+            warmK = nextK
             onLookChanged()
         }
     }
+
+    private var warmMired = 0f
+    private var lastWarmAt = 0L
+    /** False until the first reading, so the first colour is taken at once. */
+    private var glideColor = false
 
     private suspend fun write(nits: Float) {
         val backlight = PaperCurve.backlightFor(nits)
@@ -475,16 +521,26 @@ internal class PaperController(
         /** Half a second of reading at screen on (calm and one-shot). */
         const val WAKE_READ_S = 0.5f
         /** Continuous: a change bigger than this is a real one... */
-        const val CHANGE_STOPS = 0.25f
+        const val CHANGE_STOPS = 0.35f
         /** ...once it holds this long (brighter) or this long (darker). */
-        const val RISE_HOLD_S = 0.2f
-        const val FALL_HOLD_S = 0.1f
+        const val RISE_HOLD_S = 0.5f
+        const val FALL_HOLD_S = 0.5f
+        /** Jumps of 1.5 stops or more hold longer: usually a hand or a tilt. */
+        const val BIG_STOPS = 1.5f
+        const val BIG_RISE_HOLD_S = 1.0f
+        const val BIG_FALL_HOLD_S = 1.5f
+        /** Median of this many sensor samples (~6 a second): about 0.8 s. */
+        const val LUX_MEDIAN = 5
+        /** A sheet-test point at or under this many lux counts as the dark room. */
+        const val DARK_POINT_LUX = 3f
+        /** Colour glides like the eye's own adaptation: ~90% in a minute. */
+        const val COLOR_TAU_S = 25f
         /** Near-zero light after a lit room: hand or pocket until it holds. */
         const val OCCLUDED_LUX = 2f
         const val OCCLUDED_HOLD_S = 2.5f
         /** Slow drift: followed when it holds for a while. */
-        const val DRIFT_STOPS = 0.15f
-        const val DRIFT_HOLD_S = 1.5f
+        const val DRIFT_STOPS = 0.2f
+        const val DRIFT_HOLD_S = 3f
         /** Calm: only a 4x change that holds 10 s. */
         const val CALM_HOLD_S = 10f
         /** Glide: eased, at most these many stops per second. */
@@ -497,6 +553,8 @@ internal class PaperController(
         const val WRITE_STEP_STOPS = 0.02f
         const val MIN_LUX_FOR_COLOR = 5f
         const val WARM_STEP_MIRED = 6f
+        /** Smallest colour step written while gliding: far under what can be seen. */
+        const val COLOR_STEP_MIRED = 1.5f
 
         /**
          * The S20 FE's cct sensor layout is not documented: take the first

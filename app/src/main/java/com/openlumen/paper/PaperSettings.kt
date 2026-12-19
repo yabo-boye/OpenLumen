@@ -3,6 +3,8 @@ package com.openlumen.paper
 import android.content.Context
 import android.content.SharedPreferences
 import com.openlumen.engine.CalPoint
+import com.openlumen.engine.LearnPoint
+import com.openlumen.engine.PaperLearning
 import com.openlumen.engine.PaperCalibration
 import com.openlumen.engine.PaperCurve
 import com.openlumen.engine.PaperStock
@@ -67,6 +69,8 @@ data class PaperConfig(
     val calibration: Map<PaperFilm, List<CalPoint>> = emptyMap(),
     /** Use the sheet-test curve for the current film when it has points. */
     val useCalibration: Boolean = true,
+    /** Corrections learned from "mais claro / mais escuro agora", per film. */
+    val learned: Map<PaperFilm, List<LearnPoint>> = emptyMap(),
     /** Light/dark system theme by the room's light, switched only while the screen is off. */
     val autoTheme: Boolean = false,
     /** Above this many lux the theme turns light. */
@@ -74,6 +78,8 @@ data class PaperConfig(
 ) {
     /** Points for the film in use. */
     val points: List<CalPoint> get() = calibration[film].orEmpty()
+    /** Learned corrections for the film in use. */
+    val learnPoints: List<LearnPoint> get() = learned[film].orEmpty()
     /** True when the brightness comes from the sheet test. */
     val calibrated: Boolean get() = useCalibration && points.isNotEmpty() && !lineageCurve
 
@@ -131,6 +137,18 @@ object PaperSettings {
         }
     }
 
+    /** The user asked for a brighter (+) or darker (-) screen in this room. */
+    fun nudge(context: Context, rawLux: Float, deltaStops: Float) {
+        if (rawLux < 0f || !deltaStops.isFinite()) return
+        update(context) { c ->
+            c.copy(learned = c.learned + (c.film to PaperLearning.nudge(c.learnPoints, rawLux, deltaStops)))
+        }
+    }
+
+    fun forgetLearned(context: Context, film: PaperFilm) {
+        update(context) { c -> c.copy(learned = c.learned - film) }
+    }
+
     fun clearPoints(context: Context, film: PaperFilm) {
         update(context) { c -> c.copy(calibration = c.calibration - film) }
     }
@@ -170,6 +188,9 @@ object PaperSettings {
                 .getOrDefault(PaperStock.NONE),
             calibration = PaperFilm.entries.associateWith {
                 PaperCalibration.decode(p.getString("cal_" + it.name, null))
+            }.filterValues { it.isNotEmpty() },
+            learned = PaperFilm.entries.associateWith {
+                PaperLearning.decode(p.getString("learn_" + it.name, null))
             }.filterValues { it.isNotEmpty() },
             useCalibration = p.getBoolean("use_cal", true),
             autoTheme = p.getBoolean("auto_theme", false),
@@ -223,6 +244,8 @@ object PaperSettings {
                 PaperFilm.entries.forEach { f ->
                     val pts = next.calibration[f].orEmpty()
                     if (pts.isEmpty()) e.remove("cal_" + f.name) else e.putString("cal_" + f.name, PaperCalibration.encode(pts))
+                    val lp = next.learned[f].orEmpty()
+                    if (lp.isEmpty()) e.remove("learn_" + f.name) else e.putString("learn_" + f.name, PaperLearning.encode(lp))
                 }
             }?.apply()
     }

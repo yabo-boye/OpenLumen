@@ -204,3 +204,74 @@ object PaperCalibration {
             if (l != null && n != null && l.isFinite() && n.isFinite() && n > 0f) CalPoint(l, n) else null
         }
 }
+
+/**
+ * Learning from the user's own corrections ("mais claro / mais escuro agora").
+ *
+ * Each correction is a room (lux) and how many stops the user moved the
+ * screen there. The correction at any lux is a kernel-weighted average of the
+ * saved ones (Gaussian in log-lux, half a decade wide), pulled towards zero
+ * far from any of them by a small prior weight. So a correction made in the
+ * living room at night changes the living room at night and its neighbours,
+ * not the sun outside: the same idea as Android's adaptive brightness, which
+ * learns from manual adjustments, but local and visible on the card.
+ */
+data class LearnPoint(val lux: Float, val stops: Float)
+
+object PaperLearning {
+    const val STEP_STOPS: Float = 1f / 3f
+    const val MAX_STOPS: Float = 3f
+    private const val WIDTH_DECADES: Float = 0.5f
+    private const val PRIOR_WEIGHT: Float = 0.02f
+
+    fun stopsAt(lux: Float, points: List<LearnPoint>): Float {
+        if (points.isEmpty()) return 0f
+        val x = log10(lux.coerceAtLeast(PaperCalibration.MIN_LUX))
+        var sw = PRIOR_WEIGHT
+        var s = 0f
+        for (p in points) {
+            val d = (log10(p.lux.coerceAtLeast(PaperCalibration.MIN_LUX)) - x) / WIDTH_DECADES
+            val w = kotlin.math.exp(-d * d)
+            sw += w
+            s += w * p.stops
+        }
+        return (s / sw).coerceIn(-MAX_STOPS, MAX_STOPS)
+    }
+
+    /**
+     * [points] after the user moved the screen by [delta] stops at [lux]: the
+     * correction there becomes what it was plus [delta], replacing a point
+     * from the same room.
+     */
+    fun nudge(points: List<LearnPoint>, lux: Float, delta: Float): List<LearnPoint> {
+        val now = stopsAt(lux, points)
+        val x = log10(lux.coerceAtLeast(PaperCalibration.MIN_LUX))
+        val kept = points.filter {
+            kotlin.math.abs(log10(it.lux.coerceAtLeast(PaperCalibration.MIN_LUX)) - x) >= PaperCalibration.SAME_ROOM_DECADES
+        }
+        // Solve for the point's own value so the curve lands on now + delta here.
+        val target = (now + delta).coerceIn(-MAX_STOPS, MAX_STOPS)
+        var sw = PRIOR_WEIGHT
+        var s = 0f
+        for (p in kept) {
+            val d = (log10(p.lux.coerceAtLeast(PaperCalibration.MIN_LUX)) - x) / WIDTH_DECADES
+            val w = kotlin.math.exp(-d * d)
+            sw += w
+            s += w * p.stops
+        }
+        // target = (s + 1 * v) / (sw + 1)  =>  v = target * (sw + 1) - s
+        val v = (target * (sw + 1f) - s).coerceIn(-2f * MAX_STOPS, 2f * MAX_STOPS)
+        return (kept + LearnPoint(lux.coerceAtLeast(0f), v)).sortedBy { it.lux }
+    }
+
+    fun encode(points: List<LearnPoint>): String =
+        points.joinToString(";") { String.format(java.util.Locale.US, "%.2f:%.3f", it.lux, it.stops) }
+
+    fun decode(s: String?): List<LearnPoint> =
+        s.orEmpty().split(';').mapNotNull { part ->
+            val f = part.split(':')
+            val l = f.getOrNull(0)?.toFloatOrNull()
+            val v = f.getOrNull(1)?.toFloatOrNull()
+            if (l != null && v != null && l.isFinite() && v.isFinite()) LearnPoint(l, v) else null
+        }
+}

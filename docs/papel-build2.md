@@ -61,3 +61,11 @@ Com a localização automática ligada no Agendamento, o serviço atualiza as co
 - Cada troca de curva no GC exige reboot, e o uso semanal dele é limitado.
 
 O GC fica guardado para um caso só: se um dia for preciso uma curva de verdade (formato, e não só cortar ou esticar). Os zips podem continuar arquivados em `~/Downloads/s20-lineage24/curva-hw/`. Nada a fazer no aparelho.
+
+## 6. Build 3 (19 dez)
+
+- **Aprendizado.** "Mais escuro / Mais claro" no card: cada toque muda 1/3 de stop **naquele ambiente** e fica guardado por película. A correção em qualquer luz é uma média com peso gaussiano em log-lux (meia década de largura), puxada para zero longe dos pontos. Uma correção na sala à noite mexe na sala à noite e nos vizinhos, mas não no sol. Vale por cima da curva de papel ou da curva da folha. "Esquecer o aprendido" zera.
+- **Mão e inclinação.** No modo contínuo, uma mudança só conta se durar: 0,5 s normalmente, 1 s para saltos grandes (≥1,5 stop) para cima e 1,5 s para baixo. A mediana passou a 5 amostras (~0,8 s). Zona morta 0,35 stop e deriva lenta 0,2 stop/3 s. Uma lâmpada que acende ou apaga dura, então é seguida; mão e inclinação somem antes do tempo.
+- **Cor no ritmo do olho.** A cor automática (pouca luz, curva solar, ambiente) desliza com constante de 25 s (~90% em 1 min, como a adaptação cromática), em passos de 1,5 mired, que não dá para ver. Ajuste manual muda na hora.
+- **Folha sem ponto no escuro:** o "No escuro" volta a segurar o piso.
+- **"Nunca mais fria":** marcado como experimental. O sensor de cor do S20 entrega 8 canais crus e nenhum é Kelvin (leitura de 19 dez).

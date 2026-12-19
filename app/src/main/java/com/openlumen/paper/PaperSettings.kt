@@ -113,7 +113,12 @@ object PaperSettings {
     private val _calibrating = MutableStateFlow<Float?>(null)
     val calibrating: StateFlow<Float?> = _calibrating.asStateFlow()
 
+    /** Last touch of the sheet test (elapsed ms), so a forgotten test ends by itself. */
+    @Volatile var calibratingTouchedMs: Long = 0L
+        private set
+
     fun setCalibrating(nits: Float?) {
+        calibratingTouchedMs = android.os.SystemClock.elapsedRealtime()
         _calibrating.value = nits?.coerceIn(0.3f, PaperCurve.maxNits)
     }
 

@@ -128,6 +128,9 @@ internal class PaperController(
     }
 
     fun screenOff() {
+        // A sheet test never outlives the screen: the brightness must not stay
+        // frozen at a hand-set value once the user has left.
+        if (PaperSettings.calibrating.value != null) PaperSettings.setCalibrating(null)
         if (config.enabled && config.autoTheme && luxLogEma.isFinite()) {
             // Dark to light theme is a big change of light on screen, so it
             // happens only here, with the panel off: never a flash.
@@ -216,6 +219,11 @@ internal class PaperController(
         val l10 = kotlin.math.log10(lux.coerceAtLeast(0.5f))
         luxLogEma = if (luxLogEma.isNaN()) l10 else luxLogEma + (l10 - luxLogEma) * (dt / 5f).coerceAtMost(1f)
         val bands = PaperCurve.bandStops(lux, config.bands)
+        if (PaperSettings.calibrating.value != null &&
+            android.os.SystemClock.elapsedRealtime() - PaperSettings.calibratingTouchedMs > SHEET_TEST_IDLE_MS
+        ) {
+            PaperSettings.setCalibrating(null)
+        }
         val checking = PaperSettings.calibrating.value
         if (checking == null && wasChecking) goalNits = null
         wasChecking = checking != null
@@ -459,6 +467,8 @@ internal class PaperController(
     companion object {
         private const val TAG = "OpenLumen/Paper"
         private const val TICK_MS = 50L
+        /** A sheet test left untouched this long ends by itself. */
+        private const val SHEET_TEST_IDLE_MS = 3L * 60 * 1000
         private const val SILENCE_TICKS = 20
         /** One sensor line in the log every 30 s while the screen is on. */
         private const val LOG_EVERY_NS = 30_000_000_000L

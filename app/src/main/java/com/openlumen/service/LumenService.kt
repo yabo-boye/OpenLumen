@@ -297,9 +297,16 @@ class LumenService : LifecycleService() {
         )
         com.openlumen.paper.PaperSettings.init(this)
         lifecycleScope.launch {
+            var shownPaper: Pair<Boolean, com.openlumen.paper.PaperPace>? = null
             com.openlumen.paper.PaperSettings.config.collect { c ->
                 paper.setConfig(c)
                 paperSubscription.update(c.enabled)
+                // Fork: the notification's buttons follow the Papel on/off and pace.
+                val nowPaper = c.enabled to c.pace
+                if (shownPaper != null && shownPaper != nowPaper) {
+                    latestPrefs.get()?.let { p -> updateNotification(p, lastNotificationActive.get() ?: p.enabled, force = true) }
+                }
+                shownPaper = nowPaper
             }
         }
         widgetBridge = WidgetBridge(this, tag)
@@ -371,6 +378,12 @@ class LumenService : LifecycleService() {
         }
         ensurePreferencesObserved()
         when (intent?.action) {
+            ACTION_PAPER -> {
+                intent?.getStringExtra(EXTRA_PAPER_OP)?.let { op ->
+                    com.openlumen.paper.PaperActions.run(this, op)
+                    latestPrefs.get()?.let { p -> updateNotification(p, lastNotificationActive.get() ?: p.enabled, force = true) }
+                }
+            }
             ACTION_DIRECT_BOOT_RESTORE -> lifecycleScope.launch {
                 restoreDirectBootState()
             }
@@ -536,6 +549,35 @@ class LumenService : LifecycleService() {
         }.onFailure { Log.w(tag, "ensureNotificationChannel: ${it.message}") }
     }
 
+    /**
+     * Fork: with the Papel on, the notification offers its controls (darker
+     * and brighter here, learned, and the pace) in place of the preset cycle;
+     * turning the filter off stays. Otherwise the original pair.
+     */
+    private fun NotificationCompat.Builder.withActions(
+        cycleIntent: PendingIntent,
+        offIntent: PendingIntent
+    ): NotificationCompat.Builder {
+        com.openlumen.paper.PaperSettings.init(this@LumenService)
+        val paper = com.openlumen.paper.PaperSettings.config.value
+        if (!paper.enabled) {
+            return addAction(0, getString(R.string.notif_action_cycle), cycleIntent)
+                .addAction(0, getString(R.string.notif_action_off), offIntent)
+        }
+        fun paperIntent(code: Int, op: String) = PendingIntent.getService(
+            this@LumenService, code,
+            Intent(this@LumenService, LumenService::class.java).setAction(ACTION_PAPER).putExtra(EXTRA_PAPER_OP, op),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return addAction(0, "Mais escuro", paperIntent(30, com.openlumen.paper.PaperActions.OP_DARKER))
+            .addAction(0, "Mais claro", paperIntent(31, com.openlumen.paper.PaperActions.OP_BRIGHTER))
+            .addAction(
+                0,
+                "Ritmo: " + com.openlumen.paper.PaperActions.paceName(paper.pace),
+                paperIntent(32, com.openlumen.paper.PaperActions.OP_PACE)
+            )
+    }
+
     private fun startInForeground() {
         ensureNotificationChannelRegistered()
         val tapIntent = PendingIntent.getActivity(
@@ -565,8 +607,7 @@ class LumenService : LifecycleService() {
             // Cycle action is always present; the handler is a no-op when
             // favorites is empty. This avoids two notification layouts and
             // the rebuilds that would entail on every favorites edit.
-            .addAction(0, getString(R.string.notif_action_cycle), cycleIntent)
-            .addAction(0, getString(R.string.notif_action_off), offIntent)
+            .withActions(cycleIntent, offIntent)
             .build()
         try {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -725,8 +766,7 @@ class LumenService : LifecycleService() {
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
-                .addAction(0, getString(R.string.notif_action_cycle), cycleIntent)
-                .addAction(0, getString(R.string.notif_action_off), offIntent)
+                .withActions(cycleIntent, offIntent)
                 .build()
             nm.notify(NOTIFICATION_ID, notification)
         }.onFailure { Log.w(tag, "notification update failed: ${it.message}") }
@@ -1224,6 +1264,9 @@ class LumenService : LifecycleService() {
         const val ACTION_REEVALUATE = "com.openlumen.action.REEVALUATE"
         const val ACTION_RECONCILE_EXACT_ALARM = "com.openlumen.action.RECONCILE_EXACT_ALARM"
         const val ACTION_CYCLE_PRESET = "com.openlumen.action.CYCLE_PRESET"
+        /** Fork: a Papel control from the notification. */
+        const val ACTION_PAPER = "com.openlumen.action.PAPER"
+        const val EXTRA_PAPER_OP = "op"
         const val ACTION_SET_PRESET = "com.openlumen.action.SET_PRESET"
         const val ACTION_RESTORE_PREVIOUS = "com.openlumen.action.RESTORE_PREVIOUS"
         const val ACTION_SET_INTENSITY = "com.openlumen.action.SET_INTENSITY"

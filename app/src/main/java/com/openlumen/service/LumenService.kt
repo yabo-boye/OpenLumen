@@ -934,12 +934,10 @@ class LumenService : LifecycleService() {
         // preset (red) is left alone.
         val sunNight = paper.sunNight
         val solarK = if (paper.active && sunNight >= 0f && phase != FilterPhase.BEDTIME) {
-            val nightM = phaseMatrix(p, FilterPhase.NIGHT, now)
-            val nightK = com.openlumen.engine.Kelvin.fromRgb(nightM.r, nightM.g, nightM.b)
-            val dayK = if (p.schedule.dayFilter) p.schedule.dayKelvin else 6500
-            com.openlumen.engine.PaperCurve.solarKelvin(
-                sunNight, dayK, nightK, com.openlumen.paper.PaperSettings.config.value.solarWarm
-            )
+            // Both ends live in the Papel card, so the curve does not depend
+            // on the day filter or the night preset, which it overrides.
+            val c = com.openlumen.paper.PaperSettings.config.value
+            com.openlumen.engine.PaperCurve.solarKelvin(sunNight, c.solarNoonK, c.solarNightK, 1f)
         } else 0
         val paperColor = if (paper.active) {
             com.openlumen.paper.PaperController.colorFor(

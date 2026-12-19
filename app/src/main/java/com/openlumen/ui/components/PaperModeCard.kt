@@ -216,12 +216,35 @@ fun PaperModeCard() {
                 range = 0f..1f,
                 steps = 9
             ) { v -> save { it.copy(lowLightWarm = v) } }
-            StepSlider(
-                label = { v -> if (v < 0.01f) "Curva solar: desligada" else String.format(Locale.US, "Curva solar: %.0f%% — branco do dia com o sol alto, indo para o branco da noite conforme ele desce (mais quente e mais fria; usa a localização do Agendamento)", v * 100f) },
-                value = config.solarWarm,
-                range = 0f..1f,
-                steps = 9
-            ) { v -> save { it.copy(solarWarm = v) } }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text("Curva solar", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "o branco segue a altura do sol: mais quente ao amanhecer, mais frio com o sol alto, " +
+                            "voltando ao quente no fim da tarde. Substitui o filtro de dia e o preset da noite " +
+                            "(o vermelho da hora de dormir continua). Usa a localização do Agendamento.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = config.solarWarm > 0f,
+                    onCheckedChange = { on -> save { it.copy(solarWarm = if (on) 1f else 0f) } }
+                )
+            }
+            if (config.solarWarm > 0f) {
+                StepSlider(
+                    label = { v -> String.format(Locale.US, "Mais fria (sol alto, ≥25°): %d K", v.toInt()) },
+                    value = config.solarNoonK.toFloat(),
+                    range = 2000f..6500f,
+                    steps = 44
+                ) { v -> save { it.copy(solarNoonK = (v / 100f).toInt() * 100) } }
+                StepSlider(
+                    label = { v -> String.format(Locale.US, "Mais quente (noite, sol a −6°): %d K", v.toInt()) },
+                    value = config.solarNightK.toFloat(),
+                    range = 1000f..4000f,
+                    steps = 29
+                ) { v -> save { it.copy(solarNightK = (v / 100f).toInt() * 100) } }
+            }
             Text("Valor do sensor de cor que é Kelvin", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 (-1..3).forEach { i ->

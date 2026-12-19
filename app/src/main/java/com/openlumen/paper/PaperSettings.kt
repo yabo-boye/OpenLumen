@@ -23,6 +23,13 @@ enum class PaperPace {
     ONE_SHOT
 }
 
+/** How long a change of light must hold before the screen follows (continuous). */
+enum class PaperReaction(val scale: Float, val label: String) {
+    QUICK(0.5f, "Rápida"),
+    MEDIUM(1f, "Média"),
+    SLOW(1.8f, "Lenta")
+}
+
 /**
  * Screen film in front of the panel and sensor. Starting values, to be set by
  * the sheet test with the film on; NONE changes nothing.
@@ -69,6 +76,7 @@ data class PaperConfig(
     val calibration: Map<PaperFilm, List<CalPoint>> = emptyMap(),
     /** Use the sheet-test curve for the current film when it has points. */
     val useCalibration: Boolean = true,
+    val reaction: PaperReaction = PaperReaction.MEDIUM,
     /** Corrections learned from "mais claro / mais escuro agora", per film. */
     val learned: Map<PaperFilm, List<LearnPoint>> = emptyMap(),
     /** Light/dark system theme by the room's light, switched only while the screen is off. */
@@ -193,6 +201,8 @@ object PaperSettings {
                 PaperLearning.decode(p.getString("learn_" + it.name, null))
             }.filterValues { it.isNotEmpty() },
             useCalibration = p.getBoolean("use_cal", true),
+            reaction = runCatching { PaperReaction.valueOf(p.getString("reaction", null) ?: "") }
+                .getOrDefault(PaperReaction.MEDIUM),
             autoTheme = p.getBoolean("auto_theme", false),
             themeLux = p.getFloat("theme_lux", 150f)
         )
@@ -238,7 +248,7 @@ object PaperSettings {
             ?.putString("film", next.film.name)
             ?.putFloat("low_light_warm", next.lowLightWarm)?.putFloat("solar_warm", next.solarWarm)
             ?.putInt("cct_index", next.cctIndex)?.putBoolean("lineage_curve", next.lineageCurve)
-            ?.putString("stock", next.stock.name)?.putBoolean("use_cal", next.useCalibration)
+            ?.putString("stock", next.stock.name)?.putString("reaction", next.reaction.name)?.putBoolean("use_cal", next.useCalibration)
             ?.putBoolean("auto_theme", next.autoTheme)?.putFloat("theme_lux", next.themeLux)
             ?.also { e ->
                 PaperFilm.entries.forEach { f ->

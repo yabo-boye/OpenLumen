@@ -316,7 +316,7 @@ internal class PaperController(
                 // since big jumps that vanish are hands and tilts. A real
                 // lamp switched on or off holds and is followed.
                 val big = abs(d) >= BIG_STOPS
-                val hold = when {
+                val hold = config.reaction.scale * when {
                     occluded -> OCCLUDED_HOLD_S
                     big && d < 0f -> BIG_FALL_HOLD_S
                     big -> BIG_RISE_HOLD_S
@@ -523,14 +523,14 @@ internal class PaperController(
         /** Continuous: a change bigger than this is a real one... */
         const val CHANGE_STOPS = 0.35f
         /** ...once it holds this long (brighter) or this long (darker). */
-        const val RISE_HOLD_S = 0.5f
-        const val FALL_HOLD_S = 0.5f
+        const val RISE_HOLD_S = 0.35f
+        const val FALL_HOLD_S = 0.35f
         /** Jumps of 1.5 stops or more hold longer: usually a hand or a tilt. */
         const val BIG_STOPS = 1.5f
-        const val BIG_RISE_HOLD_S = 1.0f
-        const val BIG_FALL_HOLD_S = 1.5f
-        /** Median of this many sensor samples (~6 a second): about 0.8 s. */
-        const val LUX_MEDIAN = 5
+        const val BIG_RISE_HOLD_S = 0.6f
+        const val BIG_FALL_HOLD_S = 0.8f
+        /** Median of this many sensor samples (~6 a second): about 0.6 s. */
+        const val LUX_MEDIAN = 4
         /** A sheet-test point at or under this many lux counts as the dark room. */
         const val DARK_POINT_LUX = 3f
         /** Colour glides like the eye's own adaptation: ~90% in a minute. */

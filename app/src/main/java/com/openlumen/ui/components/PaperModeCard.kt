@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.openlumen.paper.PaperConfig
 import com.openlumen.paper.PaperFilm
 import com.openlumen.paper.PaperPace
+import com.openlumen.paper.PaperReaction
 import com.openlumen.paper.PaperSettings
 import com.openlumen.engine.PaperCalibration
 import com.openlumen.engine.PaperCurve
@@ -75,6 +76,21 @@ fun PaperModeCard() {
             }
             PaceRow(config.pace == PaperPace.ONE_SHOT, "Só ao acender", "como o one-shot do Lineage: lê 0,5 s ao acender, ajusta e congela") {
                 save { it.copy(pace = PaperPace.ONE_SHOT) }
+            }
+
+            if (config.pace == PaperPace.CONTINUOUS) {
+                Text(
+                    "Reação: espera ~" + String.format(Locale.US, "%.1f", 0.35f * config.reaction.scale) +
+                        " s (saltos grandes ~" + String.format(Locale.US, "%.1f", 0.8f * config.reaction.scale) + " s)",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    PaperReaction.entries.forEach { r ->
+                        TextButton(onClick = { save { it.copy(reaction = r) } }) {
+                            Text(r.label + (if (config.reaction == r) " ●" else ""))
+                        }
+                    }
+                }
             }
 
             // ---- Learning: corrections in this room ----

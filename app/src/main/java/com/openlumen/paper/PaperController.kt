@@ -43,7 +43,9 @@ internal class PaperController(
     private val context: Context,
     private val scope: CoroutineScope,
     /** Sun height in degrees for the saved location, or null if none. */
-    private val sunElevation: () -> Float? = { null },
+    private val sunElevation: (Long) -> Float? = { null },
+    /** Bedtime as minutes after midnight, for the deepening after dark. */
+    private val bedtimeMinutes: () -> Int? = { null },
     private val onLookChanged: suspend () -> Unit
 ) {
     @Volatile var dim: Float = 0f
@@ -71,6 +73,13 @@ internal class PaperController(
     private var lastLogAt = 0L
 
     val active: Boolean get() = config.enabled
+
+    /**
+     * Luminance of the screen's white through the colour matrix (before any
+     * dim), 0..1, set by the service on every look change. A warm white has
+     * less: 1900 K keeps about 55%.
+     */
+    @Volatile var whiteLuminance: Float = 1f
     val tint: Float get() = config.tint
     val yellow: Float get() = config.yellow
     val followRoomColor: Boolean get() = config.followRoomColor
@@ -239,7 +248,7 @@ internal class PaperController(
         val checking = PaperSettings.calibrating.value
         if (checking == null && wasChecking) goalNits = null
         wasChecking = checking != null
-        val (asked, source) = when {
+        val (askedRaw, source) = when {
             checking != null -> checking to "teste da folha"
             calibrated -> {
                 var base = PaperCalibration.nits(lux, config.points) ?: config.floorNits
@@ -258,6 +267,14 @@ internal class PaperController(
                 ) to ((if (config.lineageCurve) "Lineage" else "papel") + (if (config.learnPoints.isEmpty()) "" else " + aprendido"))
             }
         }
+        // Give back some of the light the warm white takes away. Applied to
+        // the goal like any other change, so it follows the colour's own slow
+        // glide; at most 1.5 stops.
+        val asked = if (config.warmCompensation > 0f && checking == null) {
+            val y = whiteLuminance.coerceIn(0.05f, 1f)
+            val stopsBack = (config.warmCompensation * -kotlin.math.log2(y)).coerceAtMost(1.5f)
+            (askedRaw * 2.0.pow(stopsBack.toDouble()).toFloat()).coerceAtMost(PaperCurve.maxNits)
+        } else askedRaw
         val shown = shownNits ?: asked.also { shownNits = it }
         val sinceWake = (now - wakeAt) / 1e9f
 
@@ -437,7 +454,7 @@ internal class PaperController(
     private var lastSunAt = 0L
 
     private suspend fun refreshSun(now: Long) {
-        val elev = if (config.solarWarm > 0f) sunElevation() else null
+        val elev = if (config.solarWarm > 0f) sunElevation(System.currentTimeMillis()) else null
         if (elev == null) {
             lastSunAt = 0L
             if (sunNight >= 0f) { sunNight = -1f; sunNightShown = -1f; onLookChanged() }
@@ -448,10 +465,44 @@ internal class PaperController(
         lastSunAt = now
         sunNightShown = if (sunNightShown < 0f) target
         else sunNightShown + (target - sunNightShown) * (1f - exp(-dtS / COLOR_TAU_S))
-        if (sunNight < 0f || abs(sunNightShown - sunNight) >= 0.005f) {
+        val deep = deepFraction(elev)
+        if (sunNight < 0f || abs(sunNightShown - sunNight) >= 0.005f || abs(deep - deepNight) >= 0.005f) {
             sunNight = sunNightShown
+            deepNight = deep
             onLookChanged()
         }
+    }
+
+    /**
+     * How far the night has deepened, 0 at the end of dusk (sun at -6 deg)
+     * to 1 at bedtime, by the clock; 1 from bedtime until noon, so dawn
+     * starts from the deepest white. 0 before dusk in the afternoon.
+     */
+    @Volatile var deepNight: Float = 0f
+        private set
+    private var duskMs = 0L
+    private var duskDay = -1
+
+    private fun deepFraction(elevNow: Float): Float {
+        if (config.solarDeepK <= 0) return 0f
+        val zone = java.time.ZoneId.systemDefault()
+        val now = java.time.ZonedDateTime.now(zone)
+        if (now.hour < 12) return 1f
+        if (elevNow > PaperCurve.SUN_NIGHT_DEG) return 0f
+        // Find today's end of dusk once: step back from now until the sun
+        // was above -6 deg (5-minute steps, up to 8 hours).
+        if (duskDay != now.dayOfYear) {
+            var t = System.currentTimeMillis()
+            val stop = t - 8L * 3600_000
+            while (t > stop && (sunElevation(t) ?: 90f) <= PaperCurve.SUN_NIGHT_DEG) t -= 300_000
+            duskMs = t
+            duskDay = now.dayOfYear
+        }
+        val bed = bedtimeMinutes() ?: return 0f
+        val bedMs = now.toLocalDate().atStartOfDay(zone).plusMinutes(bed.toLong())
+            .let { if (bed < 12 * 60) it.plusDays(1) else it }.toInstant().toEpochMilli()
+        val span = (bedMs - duskMs).coerceAtLeast(30 * 60_000L)
+        return ((System.currentTimeMillis() - duskMs).toFloat() / span).coerceIn(0f, 1f)
     }
 
     private var warmMired = 0f

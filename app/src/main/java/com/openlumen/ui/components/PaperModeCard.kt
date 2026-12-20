@@ -231,6 +231,15 @@ fun PaperModeCard() {
                     onCheckedChange = { on -> save { it.copy(solarWarm = if (on) 1f else 0f) } }
                 )
             }
+            StepSlider(
+                label = { v ->
+                    if (v < 0.01f) "Brilho extra no branco quente: nenhum"
+                    else String.format(Locale.US, "Brilho extra no branco quente: %.0f%% do que o quente tira", v * 100f)
+                },
+                value = config.warmCompensation,
+                range = 0f..1f,
+                steps = 9
+            ) { v -> save { it.copy(warmCompensation = v) } }
             if (config.solarWarm > 0f) {
                 StepSlider(
                     label = { v -> String.format(Locale.US, "Mais fria (sol alto, ≥25°): %d K", v.toInt()) },
@@ -244,6 +253,18 @@ fun PaperModeCard() {
                     range = 1000f..4000f,
                     steps = 29
                 ) { v -> save { it.copy(solarNightK = (v / 100f).toInt() * 100) } }
+                StepSlider(
+                    label = { v ->
+                        if (v >= config.solarNightK - 50f) "Mais funda (hora de dormir): sem aprofundar"
+                        else String.format(Locale.US, "Mais funda (hora de dormir): %d K — esquenta devagar depois de escurecer", v.toInt())
+                    },
+                    value = (if (config.solarDeepK > 0) config.solarDeepK else config.solarNightK).toFloat(),
+                    range = 800f..config.solarNightK.toFloat().coerceAtLeast(900f),
+                    steps = ((config.solarNightK - 800) / 100 - 1).coerceAtLeast(0)
+                ) { v ->
+                    val k = (v / 100f).toInt() * 100
+                    save { it.copy(solarDeepK = if (k >= it.solarNightK) 0 else k) }
+                }
             }
             Text("Valor do sensor de cor que é Kelvin", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

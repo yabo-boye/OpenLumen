@@ -69,6 +69,14 @@ data class PaperConfig(
     /** Solar curve ends, kelvin: the coolest white (high sun) and the warmest (night). */
     val solarNoonK: Int = 3800,
     val solarNightK: Int = 1900,
+    /**
+     * How much brighter the screen gets as its white warms and loses
+     * luminance (a warm white is dimmer, and letters start to blur):
+     * 0 = none, 1 = all of it back.
+     */
+    val warmCompensation: Float = 0f,
+    /** Deepest white at bedtime, kelvin; 0 = no deepening after dark. */
+    val solarDeepK: Int = 0,
     /** Which sensor value is kelvin; -1 = guess. */
     val cctIndex: Int = -1,
     /** Use LineageOS's own lux-to-nits curve instead of the paper line. */
@@ -195,6 +203,8 @@ object PaperSettings {
             solarWarm = p.getFloat("solar_warm", 0f),
             solarNoonK = p.getInt("solar_noon_k", 3800),
             solarNightK = p.getInt("solar_night_k", 1900),
+            solarDeepK = p.getInt("solar_deep_k", 0),
+            warmCompensation = p.getFloat("warm_comp", 0f),
             cctIndex = p.getInt("cct_index", -1),
             lineageCurve = p.getBoolean("lineage_curve", false),
             stock = runCatching { PaperStock.valueOf(p.getString("stock", null) ?: "") }
@@ -241,6 +251,8 @@ object PaperSettings {
                 solarWarm = it.solarWarm.coerceIn(0f, 1f),
                 solarNoonK = it.solarNoonK.coerceIn(2000, 6500),
                 solarNightK = it.solarNightK.coerceIn(1000, it.solarNoonK.coerceIn(2000, 6500)),
+                warmCompensation = it.warmCompensation.coerceIn(0f, 1f),
+                solarDeepK = if (it.solarDeepK <= 0) 0 else it.solarDeepK.coerceIn(800, it.solarNightK.coerceIn(1000, 6500)),
                 cctIndex = it.cctIndex.coerceIn(-1, 7),
                 themeLux = it.themeLux.coerceIn(5f, 5000f)
             )
@@ -254,7 +266,7 @@ object PaperSettings {
             ?.putFloat("band_bright", next.bandBright)?.putFloat("band_sun", next.bandSun)
             ?.putString("film", next.film.name)
             ?.putFloat("low_light_warm", next.lowLightWarm)?.putFloat("solar_warm", next.solarWarm)
-            ?.putInt("solar_noon_k", next.solarNoonK)?.putInt("solar_night_k", next.solarNightK)
+            ?.putInt("solar_noon_k", next.solarNoonK)?.putInt("solar_night_k", next.solarNightK)?.putInt("solar_deep_k", next.solarDeepK)?.putFloat("warm_comp", next.warmCompensation)
             ?.putInt("cct_index", next.cctIndex)?.putBoolean("lineage_curve", next.lineageCurve)
             ?.putString("stock", next.stock.name)?.putString("reaction", next.reaction.name)?.putBoolean("use_cal", next.useCalibration)
             ?.putBoolean("auto_theme", next.autoTheme)?.putFloat("theme_lux", next.themeLux)

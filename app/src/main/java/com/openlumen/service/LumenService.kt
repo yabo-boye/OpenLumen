@@ -273,15 +273,20 @@ class LumenService : LifecycleService() {
         paper = com.openlumen.paper.PaperController(
             context = this,
             scope = lifecycleScope,
-            sunElevation = {
+            sunElevation = { atMs ->
                 latestPrefs.get()?.schedule?.let { sc ->
                     val la = sc.latitude
                     val lo = sc.longitude
                     if (isValidSolarLocation(la, lo)) {
-                        com.openlumen.engine.PaperCurve.sunElevationDeg(la!!, lo!!, System.currentTimeMillis())
+                        com.openlumen.engine.PaperCurve.sunElevationDeg(la!!, lo!!, atMs)
                     } else {
                         null
                     }
+                }
+            },
+            bedtimeMinutes = {
+                latestPrefs.get()?.schedule?.let { sc ->
+                    if (sc.bedtimeFilter) sc.bedtimeHour * 60 + sc.bedtimeMinute else 23 * 60
                 }
             },
             onLookChanged = {
@@ -937,7 +942,14 @@ class LumenService : LifecycleService() {
             // Both ends live in the Papel card, so the curve does not depend
             // on the day filter or the night preset, which it overrides.
             val c = com.openlumen.paper.PaperSettings.config.value
-            com.openlumen.engine.PaperCurve.solarKelvin(sunNight, c.solarNoonK, c.solarNightK, 1f)
+            // After dark the night end keeps deepening by the clock towards
+            // "Mais funda" at bedtime, and dawn starts from there.
+            val nightEnd = if (c.solarDeepK in 1 until c.solarNightK) {
+                val n = com.openlumen.engine.PaperCurve.mired(c.solarNightK)
+                val d = com.openlumen.engine.PaperCurve.mired(c.solarDeepK)
+                com.openlumen.engine.PaperCurve.kelvinOf(n + paper.deepNight * (d - n))
+            } else c.solarNightK
+            com.openlumen.engine.PaperCurve.solarKelvin(sunNight, c.solarNoonK, nightEnd, 1f)
         } else 0
         val paperColor = if (paper.active) {
             com.openlumen.paper.PaperController.colorFor(
@@ -953,6 +965,15 @@ class LumenService : LifecycleService() {
         }
         val shouldBeActive = phase != FilterPhase.OFF || paperDim > 0f || paperColor != null || paperLevelsOn
         val matrix = if (paperColor == null) baseMatrix else baseMatrix.timesRgb(paperColor)
+        if (paper.active) {
+            // Fork: luminance of the white as shown, before any dim, so the
+            // Papel can give back what a warm white takes away.
+            val rgb = matrix.copy(dim = 0f).surfaceRgbMatrix()
+            val wr = (rgb[0] + rgb[1] + rgb[2]).coerceIn(0f, 1f)
+            val wg = (rgb[3] + rgb[4] + rgb[5]).coerceIn(0f, 1f)
+            val wb = (rgb[6] + rgb[7] + rgb[8]).coerceIn(0f, 1f)
+            paper.whiteLuminance = (0.2126f * wr + 0.7152f * wg + 0.0722f * wb).coerceIn(0.05f, 1f)
+        }
         // Day to evening, evening to bedtime and back are schedule transitions
         // like off to on, so they fade; the gate alone would treat them as a
         // slider move and jump.

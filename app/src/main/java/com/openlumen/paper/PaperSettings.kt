@@ -64,6 +64,8 @@ data class PaperConfig(
     val film: PaperFilm = PaperFilm.NONE,
     /** Warmer white as the light falls (0 = off, 1 = down to 1800 K). */
     val lowLightWarm: Float = 0f,
+    /** Lux where that warming starts (the street by day is far above it). */
+    val lowLightFromLux: Int = 2000,
     /** Warmth that follows the sun's height, continuous (0 = off). */
     val solarWarm: Float = 0f,
     /** Solar curve ends, kelvin: the coolest white (high sun) and the warmest (night). */
@@ -200,6 +202,7 @@ object PaperSettings {
             film = runCatching { PaperFilm.valueOf(p.getString("film", null) ?: "") }
                 .getOrDefault(PaperFilm.NONE),
             lowLightWarm = p.getFloat("low_light_warm", 0f),
+            lowLightFromLux = p.getInt("low_light_from", 2000),
             solarWarm = p.getFloat("solar_warm", 0f),
             solarNoonK = p.getInt("solar_noon_k", 3800),
             solarNightK = p.getInt("solar_night_k", 1900),
@@ -248,6 +251,7 @@ object PaperSettings {
                 bandBright = it.bandBright.coerceIn(-2f, 2f),
                 bandSun = it.bandSun.coerceIn(-2f, 2f),
                 lowLightWarm = it.lowLightWarm.coerceIn(0f, 1f),
+                lowLightFromLux = it.lowLightFromLux.coerceIn(20, 20000),
                 solarWarm = it.solarWarm.coerceIn(0f, 1f),
                 solarNoonK = it.solarNoonK.coerceIn(2000, 6500),
                 solarNightK = it.solarNightK.coerceIn(1000, it.solarNoonK.coerceIn(2000, 6500)),
@@ -265,7 +269,7 @@ object PaperSettings {
             ?.putFloat("band_dark", next.bandDark)?.putFloat("band_indoor", next.bandIndoor)
             ?.putFloat("band_bright", next.bandBright)?.putFloat("band_sun", next.bandSun)
             ?.putString("film", next.film.name)
-            ?.putFloat("low_light_warm", next.lowLightWarm)?.putFloat("solar_warm", next.solarWarm)
+            ?.putFloat("low_light_warm", next.lowLightWarm)?.putInt("low_light_from", next.lowLightFromLux)?.putFloat("solar_warm", next.solarWarm)
             ?.putInt("solar_noon_k", next.solarNoonK)?.putInt("solar_night_k", next.solarNightK)?.putInt("solar_deep_k", next.solarDeepK)?.putFloat("warm_comp", next.warmCompensation)
             ?.putInt("cct_index", next.cctIndex)?.putBoolean("lineage_curve", next.lineageCurve)
             ?.putString("stock", next.stock.name)?.putString("reaction", next.reaction.name)?.putBoolean("use_cal", next.useCalibration)

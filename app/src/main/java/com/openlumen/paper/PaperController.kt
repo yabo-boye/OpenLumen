@@ -119,7 +119,7 @@ internal class PaperController(
                 goalNits = null
                 oneShotDone = false
             }
-            if (next.lowLightWarm != was.lowLightWarm || next.solarWarm != was.solarWarm) {
+            if (next.lowLightWarm != was.lowLightWarm || next.lowLightFromLux != was.lowLightFromLux || next.solarWarm != was.solarWarm) {
                 // Moved by hand: show the new colour at once, not over a minute.
                 glideColor = false
                 sunNightShown = -1f
@@ -418,7 +418,7 @@ internal class PaperController(
         warmCheckAt = now
         val lux = medianLux.coerceAtLeast(0f)
         val room = if (config.followRoomColor && roomK > 0) PaperCurve.mired(roomK) else 0f
-        val low = PaperCurve.lowLightMired(lux, config.lowLightWarm)
+        val low = PaperCurve.lowLightMired(lux, config.lowLightWarm, config.lowLightFromLux.toFloat())
         // The sun is handled apart (see [sunNight]): it may make the white
         // cooler as well as warmer, and it must stay continuous when the
         // schedule swaps the day white for the night preset at sunset.

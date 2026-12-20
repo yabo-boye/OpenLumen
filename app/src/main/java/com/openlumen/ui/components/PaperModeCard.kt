@@ -40,6 +40,7 @@ import com.openlumen.engine.PaperCurve
 import com.openlumen.engine.PaperLearning
 import com.openlumen.engine.PaperStock
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -210,12 +211,6 @@ fun PaperModeCard() {
 
             // ---- Colour: the warmest of room, low light and sun, in mired ----
             Text("Cor da tela: vale a mais quente entre as fontes (em mired)", style = MaterialTheme.typography.labelLarge)
-            StepSlider(
-                label = { v -> if (v < 0.01f) "Pouca luz: sem aquecer" else String.format(Locale.US, "Pouca luz: aquece até %.0f K no escuro", PaperCurve.kelvinOf(PaperCurve.REF_MIRED + v * (PaperCurve.LOW_LIGHT_MAX_MIRED - PaperCurve.REF_MIRED)).toFloat()) },
-                value = config.lowLightWarm,
-                range = 0f..1f,
-                steps = 9
-            ) { v -> save { it.copy(lowLightWarm = v) } }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.weight(1f)) {
                     Text("Curva solar", style = MaterialTheme.typography.bodyMedium)
@@ -231,15 +226,6 @@ fun PaperModeCard() {
                     onCheckedChange = { on -> save { it.copy(solarWarm = if (on) 1f else 0f) } }
                 )
             }
-            StepSlider(
-                label = { v ->
-                    if (v < 0.01f) "Brilho extra no branco quente: nenhum"
-                    else String.format(Locale.US, "Brilho extra no branco quente: %.0f%% do que o quente tira", v * 100f)
-                },
-                value = config.warmCompensation,
-                range = 0f..1f,
-                steps = 9
-            ) { v -> save { it.copy(warmCompensation = v) } }
             if (config.solarWarm > 0f) {
                 StepSlider(
                     label = { v -> String.format(Locale.US, "Mais fria (sol alto, ≥25°): %d K", v.toInt()) },
@@ -266,6 +252,46 @@ fun PaperModeCard() {
                     save { it.copy(solarDeepK = if (k >= it.solarNightK) 0 else k) }
                 }
             }
+            StepSlider(
+                label = { v ->
+                    if (v < 0.01f) "Esquentar com menos luz (casa de dia): não"
+                    else String.format(
+                        Locale.US, "Esquentar com menos luz (casa de dia): até %d K no escuro",
+                        PaperCurve.kelvinOf(PaperCurve.REF_MIRED + v * (PaperCurve.LOW_LIGHT_MAX_MIRED - PaperCurve.REF_MIRED))
+                    )
+                },
+                value = config.lowLightWarm,
+                range = 0f..1f,
+                steps = 9
+            ) { v -> save { it.copy(lowLightWarm = v) } }
+            if (config.lowLightWarm > 0f) {
+                val fromSteps = listOf(100, 200, 500, 1000, 2000, 5000)
+                StepSlider(
+                    label = { v ->
+                        String.format(
+                            Locale.US, "começa abaixo de %d lux (rua de dia: 10 000+; casa: 50–500)",
+                            fromSteps[v.roundToInt().coerceIn(0, fromSteps.lastIndex)]
+                        )
+                    },
+                    value = fromSteps.indexOfFirst { it >= config.lowLightFromLux }.let { if (it < 0) fromSteps.lastIndex else it }.toFloat(),
+                    range = 0f..fromSteps.lastIndex.toFloat(),
+                    steps = fromSteps.size - 2
+                ) { v -> save { it.copy(lowLightFromLux = fromSteps[v.roundToInt().coerceIn(0, fromSteps.lastIndex)]) } }
+                Text(
+                    "vale o mais quente entre isto e a curva solar: com sol alto em 3800 K, " +
+                        "300 lux em casa dá ~3100 K no máximo; na rua fica a curva solar.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            StepSlider(
+                label = { v ->
+                    if (v < 0.01f) "Brilho extra no branco quente: nenhum"
+                    else String.format(Locale.US, "Brilho extra no branco quente: %.0f%% do que o quente tira", v * 100f)
+                },
+                value = config.warmCompensation,
+                range = 0f..1f,
+                steps = 9
+            ) { v -> save { it.copy(warmCompensation = v) } }
             Text("Valor do sensor de cor que é Kelvin", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 (-1..3).forEach { i ->

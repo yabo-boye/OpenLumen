@@ -118,15 +118,17 @@ object PaperCurve {
     fun kelvinOf(mired: Float): Int = (1_000_000f / mired.coerceAtLeast(50f)).toInt()
 
     /**
-     * Warmer white the less light there is: 0 at [LOW_LIGHT_END_LUX] and
-     * above, the full [strength] at [LOW_LIGHT_START_LUX] and below.
-     * Returned as mired to compare with the other sources; 0 means none.
+     * Warmer white the less light there is: 0 at [fromLux] and above, the
+     * full [strength] at [LOW_LIGHT_START_LUX] and below, linear in log-lux
+     * between. A high [fromLux] (~2000) makes a room by day warmer than the
+     * street. Returned as mired to compare with the other sources; 0 = none.
      */
-    fun lowLightMired(lux: Float, strength: Float): Float {
+    fun lowLightMired(lux: Float, strength: Float, fromLux: Float = LOW_LIGHT_END_LUX): Float {
         if (strength <= 0f) return 0f
+        val end = fromLux.coerceAtLeast(LOW_LIGHT_START_LUX * 2f).toDouble()
         val l = lux.coerceAtLeast(LOW_LIGHT_START_LUX)
-        val f = ((log10(LOW_LIGHT_END_LUX.toDouble()) - log10(l.toDouble())) /
-            (log10(LOW_LIGHT_END_LUX.toDouble()) - log10(LOW_LIGHT_START_LUX.toDouble()))).toFloat()
+        val f = ((log10(end) - log10(l.toDouble())) /
+            (log10(end) - log10(LOW_LIGHT_START_LUX.toDouble()))).toFloat()
             .coerceIn(0f, 1f)
         return REF_MIRED + f * strength.coerceIn(0f, 1f) * (LOW_LIGHT_MAX_MIRED - REF_MIRED)
     }
